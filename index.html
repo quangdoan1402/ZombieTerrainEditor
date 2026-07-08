@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Zombie Terrain Editor</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>Zombie Terrain Editor</h1>
+    <p class="subtitle">Paint a terrain map, export an N&times;N coefficient CSV for <code>CCSVToArray</code>.</p>
+  </header>
+
+  <main>
+    <section class="canvas-panel">
+      <div class="grid-controls">
+        <label>
+          Grid size N
+          <input type="number" id="gridSizeInput" min="2" max="500" value="201">
+        </label>
+        <button id="resizeBtn">Create / Resize Grid</button>
+        <button id="fillAllBtn">Fill All (selected terrain)</button>
+        <button id="undoBtn" disabled title="Ctrl+Z">Undo</button>
+        <button id="redoBtn" disabled title="Ctrl+Shift+Z / Ctrl+Y">Redo</button>
+        <button id="exportBtn">Export CSV</button>
+        <button id="resetBtn" class="danger">Reset</button>
+      </div>
+      <div class="location-controls">
+        <div class="location-row">
+          <input type="text" id="placeQueryInput" placeholder="Place or address, e.g. Kenyon College, Gambier OH">
+          <button id="geocodeSearchBtn">Search</button>
+        </div>
+        <div id="geocodeResults"></div>
+        <div class="location-row">
+          <label>
+            Center lat, lon
+            <input type="text" id="latLonInput" placeholder="e.g. 40.3859, -82.3999">
+          </label>
+          <label>
+            Area width (m)
+            <input type="number" id="areaMetersInput" min="20" max="20000" value="500">
+          </label>
+          <button id="fetchMapBtn">Fetch Map &amp; Load as Overlay</button>
+        </div>
+        <p id="geocodeStatus" class="status-text"></p>
+        <p class="attribution">Map data &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors</p>
+      </div>
+      <div class="elevation-controls">
+        <div class="location-row">
+          <button id="fetchElevationBtn">Fetch Elevation (same lat/lon &amp; area above)</button>
+          <button id="exportElevationBtn" disabled>Export Elevation CSV</button>
+          <button id="downloadGrayscaleBtn" disabled>Download Grayscale PNG</button>
+          <label title="Output pixel size for the grayscale preview/PNG (upsampled with smoothing, not extra real detail beyond the source tiles)">
+            Image size (px)
+            <input type="number" id="grayscaleSizeInput" min="64" max="4096" value="1600">
+          </label>
+        </div>
+        <div class="elevation-preview-wrap">
+          <canvas id="elevationPreviewCanvas" width="320" height="320" title="Elevation preview (grayscale, dark = low, light = high)"></canvas>
+        </div>
+        <div class="location-row">
+          <label title="Flat walking speed baseline, before the slope penalty">
+            Baseline speed
+            <input type="number" id="speedBaselineInput" value="0.11" step="any">
+          </label>
+          <label title="Multiplies slope before the Gaussian falloff">
+            Steepness scale
+            <input type="number" id="speedScaleInput" value="100" step="any">
+          </label>
+          <label title="Shifts which slope value is treated as 'optimal'">
+            Offset
+            <input type="number" id="speedOffsetInput" value="2" step="any">
+          </label>
+          <label title="Width of the Gaussian falloff">
+            Spread
+            <input type="number" id="speedSpreadInput" value="1800" step="any">
+          </label>
+          <label title="Unit conversion applied at the end">
+            km/h factor
+            <input type="number" id="speedKmhInput" value="3.6" step="any">
+          </label>
+        </div>
+        <div class="location-row">
+          <button id="computeSpeedBtn" disabled>Compute Walking Speed from Elevation</button>
+          <button id="exportElevationSpeedBtn" disabled>Export Elevation Speed CSV</button>
+        </div>
+        <p id="elevationStatus" class="status-text"></p>
+        <p class="attribution">Elevation: Terrain Tiles (AWS Open Data), Terrarium-encoded, SRTM/GMTED/ETOPO1 mosaics &mdash; same source Tangram Heightmapper uses.</p>
+      </div>
+      <div class="overlay-controls">
+        <label>
+          Canvas size (px)
+          <input type="number" id="canvasSizeInput" min="100" max="2000" value="700">
+        </label>
+        <label>
+          Overlay image
+          <input type="file" id="overlayFileInput" accept="image/*">
+        </label>
+        <label>
+          Paint opacity
+          <input type="range" id="paintOpacityRange" min="0" max="100" value="100">
+        </label>
+        <button id="removeOverlayBtn">Remove Overlay</button>
+        <button id="autoFillBtn" disabled>Auto-fill from Overlay</button>
+      </div>
+      <div class="canvas-wrap">
+        <img id="overlayImg" alt="">
+        <canvas id="gridCanvas"></canvas>
+      </div>
+    </section>
+
+    <section class="side-panel">
+      <h2>Terrain Palette</h2>
+      <div id="palette"></div>
+
+      <label class="brush-control">
+        Brush size
+        <input type="range" id="brushSizeInput" min="1" max="25" step="1" value="1">
+        <span id="brushSizeLabel">1</span>
+      </label>
+
+      <h2>Terrain Table</h2>
+      <table id="terrainTable">
+        <thead>
+          <tr><th>Name</th><th>Color</th><th>Coefficient</th><th></th></tr>
+        </thead>
+        <tbody id="terrainTableBody"></tbody>
+      </table>
+      <button id="addTerrainBtn">+ Add Terrain</button>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>
