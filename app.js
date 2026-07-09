@@ -40,7 +40,7 @@ const DEFAULT_GRAYSCALE_PX = 1600;
 // `color` is what's painted on the grid and shown in the palette/table —
 // tuned here for visual distinctiveness. `matchColor`, where present, is a
 // separate reference used only by auto-fill's nearestTerrainId: for Urban/
-// Road/Farmland the real map tiles render all three within a very tight
+// Road/Grass Field the real map tiles render all three within a very tight
 // near-white cluster (see the auto-fill investigation), so a *visually*
 // distinctive display color (a proper gray, near-black, gold, etc.) would
 // no longer resemble what's actually in the fetched image and auto-fill
@@ -66,9 +66,20 @@ const DEFAULT_TERRAINS = [
   },
   {
     id: 5,
-    name: "Farmland",
+    name: "Grass Field",
     color: "#d4a843",
-    matchColor: "#fbf8f3", // dominant near-white background color found fetching Gambier, OH tiles
+    // Lighter and less warm than the original #fbf8f3 measured from Gambier
+    // tiles, while staying close enough in hue to still match real
+    // background pixels (verified against several measured samples before
+    // picking this). Note: pushing this much further toward true blue
+    // breaks matching entirely — HSL hue is extremely unstable for
+    // near-white colors (see MIN_CHROMA_FOR_HUE above), so a color with too
+    // small an R-B gap computes a wildly wrong, unstable hue instead of
+    // reading as "a slightly cooler white". "Farmland" also wasn't the
+    // right name for what this dominant background actually is (open
+    // lawns/greens around a small college town, not crop fields), renamed
+    // accordingly.
+    matchColor: "#fefcf9",
     coefficient: 0.85,
   },
 ];
@@ -1186,11 +1197,15 @@ document.getElementById("removeOverlayBtn").addEventListener("click", () => {
 // nearly always lose to whatever fills most of the cell, since a real
 // stream or a house is rarely the outright majority of a coarse grid
 // cell's pixels — so these terrains get a presence-based override instead
-// of needing a majority. ("Urban" was added here after finding houses are
-// ~1% of raw pixels in a fetched Gambier, OH tile, similar order of
-// magnitude to the water lines that motivated this in the first place.)
-const THIN_FEATURE_PRESENCE_THRESHOLD = 0.08; // fraction of a cell's pixels
-const THIN_FEATURE_TERRAIN_NAMES = ["water", "urban", "road"]; // case-insensitive; add more if the same issue shows up elsewhere
+// of needing a majority, at a threshold tuned per terrain rather than a
+// single shared one: individual building footprints measured out to ~1% of
+// raw pixels in a fetched Gambier, OH tile — sparser than water lines or
+// road segments — so they need a lower bar to ever register at all.
+const THIN_FEATURE_THRESHOLDS = {
+  water: 0.08,
+  road: 0.08,
+  urban: 0.04,
+}; // terrain name (lowercase) -> min fraction of a cell's pixels; add more if the same issue shows up elsewhere
 
 function classifyCellVotes(srcData, srcW, x0, x1, y0, y1) {
   const counts = new Map();
@@ -1214,19 +1229,22 @@ function classifyCellVotes(srcData, srcW, x0, x1, y0, y1) {
     }
   }
 
+  // If more than one thin-feature terrain clears its own threshold in this
+  // cell, prefer whichever has the most pixels among those that qualify.
+  let overrideId = null;
+  let overrideCount = -1;
   for (const [id, count] of counts) {
     if (id === bestId) continue;
     const terrain = idToTerrain.get(id);
-    if (
-      terrain &&
-      THIN_FEATURE_TERRAIN_NAMES.includes(terrain.name.trim().toLowerCase()) &&
-      count / total >= THIN_FEATURE_PRESENCE_THRESHOLD
-    ) {
-      return id;
+    if (!terrain) continue;
+    const threshold = THIN_FEATURE_THRESHOLDS[terrain.name.trim().toLowerCase()];
+    if (threshold !== undefined && count / total >= threshold && count > overrideCount) {
+      overrideId = id;
+      overrideCount = count;
     }
   }
 
-  return bestId;
+  return overrideId !== null ? overrideId : bestId;
 }
 
 function classifyOverlayToGrid(img, destN) {
