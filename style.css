@@ -170,6 +170,10 @@ main {
   min-height: 1.1em;
 }
 
+.status-text a {
+  color: #8fb3ff;
+}
+
 .attribution {
   font-size: 0.75rem;
   color: #6e747c;

@@ -13,20 +13,76 @@ const MIN_BRUSH = 1;
 const MAX_BRUSH = 25;
 const MIN_AREA_M = 20;
 const MAX_AREA_M = 20000;
-const TARGET_SOURCE_PX = 640;
-const MAX_MAP_TILES = 36;
+// Governs the zoom level picked for a given area (see computeTileFetchPlan).
+// At the old value of 640, a typical 2000m fetch landed on zoom 15 — and at
+// that zoom, voyager_nolabels doesn't render individual building footprints
+// at all; they just merge into the background/farmland fill. Confirmed by
+// sampling KAC's exact pixel location in a 2000m Gambier fetch: 790/961
+// pixels in a window there were the plain Farmland background color, not
+// the building gray, even though the same building renders distinctly at
+// zoom 17+ (which smaller-area fetches, e.g. 600m, land on automatically).
+// Raising this to 1024 pushes the auto-picked zoom up by ~1 level uniformly
+// across all area sizes, without changing anything for elevation fetches
+// (those are separately capped at ELEVATION_MAX_ZOOM regardless of this
+// value, so they just hit that ceiling slightly sooner).
+const TARGET_SOURCE_PX = 1024;
+const MAX_MAP_TILES = 64; // raised alongside TARGET_SOURCE_PX so larger areas at the new higher zoom don't hit the tile cap
 const TILE_FETCH_CONCURRENCY = 4;
 const MIN_GRAYSCALE_PX = 64;
 const MAX_GRAYSCALE_PX = 4096;
 const DEFAULT_GRAYSCALE_PX = 1600;
 
+// Coefficient is an exposure index in [0, 1]: 1 = fully visible, no cover
+// (open ground, water, pavement); 0 = cannot be spotted, full cover (dense
+// forest canopy, behind walls). Approximated per terrain from real-world
+// cover characteristics, not measured — user-editable via the terrain table.
+//
+// `color` is what's painted on the grid and shown in the palette/table —
+// tuned here for visual distinctiveness. `matchColor`, where present, is a
+// separate reference used only by auto-fill's nearestTerrainId: for Urban/
+// Road/Farmland the real map tiles render all three within a very tight
+// near-white cluster (see the auto-fill investigation), so a *visually*
+// distinctive display color (a proper gray, near-black, gold, etc.) would
+// no longer resemble what's actually in the fetched image and auto-fill
+// would misclassify everything again. matchColor keeps the empirically-
+// tuned real-map color for classification while `color` can be anything.
 const DEFAULT_TERRAINS = [
   { id: 0, name: "Open Ground", color: "#cbb676", coefficient: 1.0 },
-  { id: 1, name: "Urban", color: "#888888", coefficient: 0.3 },
-  { id: 2, name: "Forest", color: "#2e7d32", coefficient: 0.9 },
-  { id: 3, name: "Water", color: "#1565c0", coefficient: 0.1 },
-  { id: 4, name: "Road", color: "#444444", coefficient: 1.5 },
+  {
+    id: 1,
+    name: "Urban",
+    color: "#757575",
+    matchColor: "#efedea", // actual light warm-gray building/roof color in voyager_nolabels
+    coefficient: 0.25,
+  },
+  { id: 2, name: "Forest", color: "#2e7d32", coefficient: 0.15 },
+  { id: 3, name: "Water", color: "#1565c0", coefficient: 0.9 },
+  {
+    id: 4,
+    name: "Road",
+    color: "#2b2b2b",
+    matchColor: "#ffffff", // local road fills render pure/near-pure white in voyager_nolabels
+    coefficient: 0.95,
+  },
+  {
+    id: 5,
+    name: "Farmland",
+    color: "#d4a843",
+    matchColor: "#fbf8f3", // dominant near-white background color found fetching Gambier, OH tiles
+    coefficient: 0.85,
+  },
 ];
+// Note: an earlier revision added a "Buildings" terrain for a peachy-tan
+// color cluster (~253,237,212), assuming it was individual house footprints.
+// A shape analysis (connected-component bounding boxes on the actual fetched
+// Gambier tiles) proved that wrong: that color forms thin, elongated, low
+// fill-ratio shapes running parallel to roads (e.g. 40x283px at only 73%
+// fill, others under 10% fill spanning hundreds of pixels) — a road-halo
+// decoration, not buildings. Real buildings are the compact, near-square,
+// high fill-ratio blobs (dozens of them, mostly ~4x4 to 8x8px, 45-75% fill)
+// that "Urban"'s gray matchColor above already correctly captures. Removed
+// "Buildings" rather than leave a terrain type that reliably mislabels a
+// road decoration as houses.
 
 let terrainTypes = [];
 let nextTerrainId = 0;
@@ -51,6 +107,7 @@ const paintOpacityRange = document.getElementById("paintOpacityRange");
 const brushSizeInput = document.getElementById("brushSizeInput");
 const brushSizeLabel = document.getElementById("brushSizeLabel");
 const autoFillBtn = document.getElementById("autoFillBtn");
+const autoFillSourceStatus = document.getElementById("autoFillSourceStatus");
 const undoBtn = document.getElementById("undoBtn");
 const redoBtn = document.getElementById("redoBtn");
 const placeQueryInput = document.getElementById("placeQueryInput");
@@ -64,6 +121,7 @@ const fetchElevationBtn = document.getElementById("fetchElevationBtn");
 const exportElevationBtn = document.getElementById("exportElevationBtn");
 const downloadGrayscaleBtn = document.getElementById("downloadGrayscaleBtn");
 const grayscaleSizeInput = document.getElementById("grayscaleSizeInput");
+const elevationNativeInfo = document.getElementById("elevationNativeInfo");
 const elevationPreviewCanvas = document.getElementById("elevationPreviewCanvas");
 const speedBaselineInput = document.getElementById("speedBaselineInput");
 const speedScaleInput = document.getElementById("speedScaleInput");
@@ -206,7 +264,7 @@ function rgbToHsl(r, g, b) {
     }
     h *= 60;
   }
-  return { h, s, l };
+  return { h, s, l, chroma: max - min };
 }
 
 function hueDiffDeg(h1, h2) {
@@ -223,11 +281,23 @@ function hueDiffDeg(h1, h2) {
 // same hue should still match (pale OSM green vs. a vivid "Forest" swatch).
 const GRAY_SATURATION_THRESHOLD = 0.15;
 
+// HSL saturation is numerically unstable near white/black: as lightness
+// approaches 1 (or 0), s = delta/(2-max-min) has a near-zero denominator, so
+// even a 1-unit RGB difference — plain antialiasing/compression noise around
+// a white road line — can compute as s≈1.0, "fully saturated". That spurious
+// saturation was pulling near-white road pixels toward "Farmland" by fake
+// hue similarity instead of being recognized as neutral. Below this absolute
+// (lightness-independent) RGB spread, treat a color as gray regardless of
+// what its computed saturation says. Kept well under Farmland's own real
+// chroma (~8/255 at its reference color) so this doesn't swallow legitimate
+// pale-but-tinted colors, just genuine near-white/near-black noise.
+const MIN_CHROMA_FOR_HUE = 4 / 255;
+
 function colorDistance(rgbA, rgbB) {
   const a = rgbToHsl(rgbA.r, rgbA.g, rgbA.b);
   const b = rgbToHsl(rgbB.r, rgbB.g, rgbB.b);
-  const aGray = a.s < GRAY_SATURATION_THRESHOLD;
-  const bGray = b.s < GRAY_SATURATION_THRESHOLD;
+  const aGray = a.s < GRAY_SATURATION_THRESHOLD || a.chroma < MIN_CHROMA_FOR_HUE;
+  const bGray = b.s < GRAY_SATURATION_THRESHOLD || b.chroma < MIN_CHROMA_FOR_HUE;
   const dl = a.l - b.l;
   if (aGray || bGray) {
     const grayMismatchPenalty = aGray !== bGray ? 0.5 : 0;
@@ -243,7 +313,7 @@ function nearestTerrainId(r, g, b) {
   let bestDist = Infinity;
   const sample = { r, g, b };
   for (const t of terrainTypes) {
-    const trgb = hexToRgb(t.color);
+    const trgb = hexToRgb(t.matchColor || t.color);
     const dist = colorDistance(trgb, sample);
     if (dist < bestDist) {
       bestDist = dist;
@@ -485,13 +555,19 @@ function renderTerrainTable() {
     const coefTd = document.createElement("td");
     const coefInput = document.createElement("input");
     coefInput.type = "number";
-    coefInput.step = "any";
+    coefInput.step = "0.01";
+    coefInput.min = "0";
+    coefInput.max = "1";
+    coefInput.title = "Exposure index: 0 = full cover (can't be spotted), 1 = fully visible (no cover)";
     coefInput.value = t.coefficient;
     coefInput.addEventListener("input", () => {
       const v = parseFloat(coefInput.value);
-      t.coefficient = Number.isFinite(v) ? v : 0;
+      t.coefficient = Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0;
       renderPalette();
       scheduleSave();
+    });
+    coefInput.addEventListener("change", () => {
+      coefInput.value = t.coefficient;
     });
     coefTd.appendChild(coefInput);
 
@@ -578,11 +654,22 @@ canvasSizeInput.addEventListener("change", () => {
   scheduleSave();
 });
 
-/* ---------- Location lookup + OSM map fetch ---------- */
-/* Geocodes via Nominatim, fetches OSM tiles around the point, and composites
-   them into a single image that's loaded through the same overlay pipeline
-   as a manually-uploaded file. Both endpoints were verified to send
-   Access-Control-Allow-Origin, so canvas pixel reads on the composite are safe. */
+/* ---------- Location lookup + map fetch ---------- */
+/* Geocodes via Nominatim, fetches basemap tiles around the point, and
+   composites them into a single image that's loaded through the same overlay
+   pipeline as a manually-uploaded file. Both endpoints were verified to send
+   Access-Control-Allow-Origin, so canvas pixel reads on the composite are safe.
+
+   The map tiles come from CARTO's "voyager_nolabels" style rather than
+   OSM's own tile.openstreetmap.org, specifically because OSM's standard
+   style bakes text labels (street/place names) into the raster — those
+   pixels have no real terrain meaning but auto-fill can't tell that, so they
+   were getting misclassified as terrain (usually dark text -> "Road").
+   voyager_nolabels has no text baked in at all, and — unlike CARTO's other
+   label-free style, "light_nolabels" (Positron), which is nearly monochrome
+   and would collapse our hue-based terrain matching — still keeps clear hue
+   separation between water/parks/land, verified directly against
+   nearestTerrainId before adopting it. */
 
 function lonLatToGlobalPixel(lon, lat, zoom) {
   const n = Math.pow(2, zoom);
@@ -678,20 +765,20 @@ async function fetchTileComposite(urlTemplate, lat, lon, areaMeters, maxZoom) {
     TILE_FETCH_CONCURRENCY
   );
 
-  return { canvas: composite, desiredPx: plan.desiredPx };
+  return { canvas: composite, desiredPx: plan.desiredPx, zoom: plan.zoom };
 }
 
-const OSM_TILE_TEMPLATE = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
+const MAP_TILE_TEMPLATE = "https://basemaps.cartocdn.com/rastertiles/voyager_nolabels/{z}/{x}/{y}.png";
 
 async function fetchMapOverlay(lat, lon, areaMeters) {
-  const { canvas: composite } = await fetchTileComposite(
-    OSM_TILE_TEMPLATE,
+  const { canvas: composite, zoom } = await fetchTileComposite(
+    MAP_TILE_TEMPLATE,
     lat,
     lon,
     areaMeters,
     19
   );
-  return composite;
+  return { canvas: composite, zoom };
 }
 
 function parseLatLon(str) {
@@ -834,6 +921,7 @@ function invalidateElevationState() {
   exportElevationBtn.disabled = true;
   exportElevationSpeedBtn.disabled = true;
   downloadGrayscaleBtn.disabled = true;
+  elevationNativeInfo.textContent = "";
   elevationPreviewCanvas.getContext("2d").clearRect(0, 0, elevationPreviewCanvas.width, elevationPreviewCanvas.height);
 }
 
@@ -866,12 +954,23 @@ function getGrayscaleSize() {
   return v;
 }
 
+function describeResolutionRelation(chosenSize, nativeSize) {
+  const factor = chosenSize / nativeSize;
+  if (factor > 1.01) return `~${factor.toFixed(1)}x upsampled (interpolated, not real detail)`;
+  if (factor < 0.99) return `~${(1 / factor).toFixed(1)}x downsampled from native`;
+  return "matches native resolution";
+}
+
 function updateElevationPreview() {
   if (!elevationSrcGrid) return;
   const size = getGrayscaleSize();
   elevationPreviewCanvas.width = size;
   elevationPreviewCanvas.height = size;
   renderGrayscale(elevationSrcGrid, elevationSrcSize, elevationPreviewCanvas);
+  const realPixels = elevationSrcSize * elevationSrcSize;
+  elevationNativeInfo.textContent =
+    `True resolution: ${elevationSrcSize}×${elevationSrcSize} px (${realPixels.toLocaleString()} real data points). ` +
+    `Preview/export currently at ${size}×${size} px (${describeResolutionRelation(size, elevationSrcSize)}).`;
 }
 
 grayscaleSizeInput.addEventListener("change", updateElevationPreview);
@@ -1008,12 +1107,14 @@ fetchMapBtn.addEventListener("click", async () => {
   fetchMapBtn.disabled = true;
   geocodeStatus.textContent = "Fetching map tiles...";
   try {
-    const composite = await fetchMapOverlay(parsed.lat, parsed.lon, areaMeters);
+    const { canvas: composite, zoom } = await fetchMapOverlay(parsed.lat, parsed.lon, areaMeters);
     overlayImg.onload = () => {
       autoFillBtn.disabled = false;
     };
     overlayImg.src = composite.toDataURL("image/png");
     overlayImg.style.display = "block";
+    overlaySourceInfo = { type: "map", lat: parsed.lat, lon: parsed.lon, areaMeters, zoom };
+    renderAutoFillSourceStatus();
     geocodeStatus.textContent = `Loaded ${areaMeters}m × ${areaMeters}m around (${parsed.lat.toFixed(5)}, ${parsed.lon.toFixed(5)}). Click "Auto-fill from Overlay" to classify terrain.`;
   } catch (e) {
     geocodeStatus.textContent = "Fetch failed: " + e.message;
@@ -1023,6 +1124,31 @@ fetchMapBtn.addEventListener("click", async () => {
 });
 
 /* ---------- Overlay image (visual tracing aid, not persisted/exported) ---------- */
+
+// Tracks where the currently-loaded overlay actually came from, so
+// auto-fill's classification can be traced back and independently checked
+// (e.g. by revisiting the same coordinates, or re-opening the same file).
+let overlaySourceInfo = null; // {type:"map", lat, lon, areaMeters, zoom} | {type:"upload", filename} | null
+
+function renderAutoFillSourceStatus() {
+  if (!overlaySourceInfo) {
+    autoFillSourceStatus.innerHTML = "";
+    return;
+  }
+  if (overlaySourceInfo.type === "map") {
+    const { lat, lon, areaMeters, zoom } = overlaySourceInfo;
+    const latStr = lat.toFixed(5);
+    const lonStr = lon.toFixed(5);
+    const osmUrl = `https://www.openstreetmap.org/#map=${zoom}/${latStr}/${lonStr}`;
+    autoFillSourceStatus.innerHTML =
+      `Auto-fill source: CARTO "voyager_nolabels" map tiles (OSM-derived data), centered at ${latStr}, ${lonStr}, ` +
+      `${areaMeters}m × ${areaMeters}m, zoom ${zoom} — ` +
+      `<a href="${osmUrl}" target="_blank" rel="noopener">verify on OpenStreetMap</a>.`;
+  } else if (overlaySourceInfo.type === "upload") {
+    autoFillSourceStatus.textContent =
+      `Auto-fill source: manually uploaded file "${overlaySourceInfo.filename}" — verify by re-opening that file yourself.`;
+  }
+}
 
 overlayFileInput.addEventListener("change", () => {
   const file = overlayFileInput.files[0];
@@ -1034,6 +1160,8 @@ overlayFileInput.addEventListener("change", () => {
     };
     overlayImg.src = reader.result;
     overlayImg.style.display = "block";
+    overlaySourceInfo = { type: "upload", filename: file.name };
+    renderAutoFillSourceStatus();
   };
   reader.readAsDataURL(file);
 });
@@ -1043,7 +1171,86 @@ document.getElementById("removeOverlayBtn").addEventListener("click", () => {
   overlayImg.style.display = "none";
   overlayFileInput.value = "";
   autoFillBtn.disabled = true;
+  overlaySourceInfo = null;
+  renderAutoFillSourceStatus();
 });
+
+// Thin/sparse features (streams, individual house footprints) are
+// functionally significant even when they cover only a sliver of a grid
+// cell's area — but averaging colors first (as an earlier version of this
+// did) blends them with a much larger patch of surrounding background into
+// some in-between color that no longer resembles the real feature at all,
+// which is why they were going uncaptured. Classifying every source pixel
+// individually on its own true color, then voting per cell, avoids that
+// blending problem entirely. On top of that, a plain vote would still
+// nearly always lose to whatever fills most of the cell, since a real
+// stream or a house is rarely the outright majority of a coarse grid
+// cell's pixels — so these terrains get a presence-based override instead
+// of needing a majority. ("Urban" was added here after finding houses are
+// ~1% of raw pixels in a fetched Gambier, OH tile, similar order of
+// magnitude to the water lines that motivated this in the first place.)
+const THIN_FEATURE_PRESENCE_THRESHOLD = 0.08; // fraction of a cell's pixels
+const THIN_FEATURE_TERRAIN_NAMES = ["water", "urban", "road"]; // case-insensitive; add more if the same issue shows up elsewhere
+
+function classifyCellVotes(srcData, srcW, x0, x1, y0, y1) {
+  const counts = new Map();
+  let total = 0;
+  for (let y = y0; y < y1; y++) {
+    let p = (y * srcW + x0) * 4;
+    for (let x = x0; x < x1; x++) {
+      const id = nearestTerrainId(srcData[p], srcData[p + 1], srcData[p + 2]);
+      counts.set(id, (counts.get(id) || 0) + 1);
+      total++;
+      p += 4;
+    }
+  }
+
+  let bestId = null;
+  let bestCount = -1;
+  for (const [id, count] of counts) {
+    if (count > bestCount) {
+      bestCount = count;
+      bestId = id;
+    }
+  }
+
+  for (const [id, count] of counts) {
+    if (id === bestId) continue;
+    const terrain = idToTerrain.get(id);
+    if (
+      terrain &&
+      THIN_FEATURE_TERRAIN_NAMES.includes(terrain.name.trim().toLowerCase()) &&
+      count / total >= THIN_FEATURE_PRESENCE_THRESHOLD
+    ) {
+      return id;
+    }
+  }
+
+  return bestId;
+}
+
+function classifyOverlayToGrid(img, destN) {
+  const srcW = img.naturalWidth;
+  const srcH = img.naturalHeight;
+  const srcCanvas = document.createElement("canvas");
+  srcCanvas.width = srcW;
+  srcCanvas.height = srcH;
+  const srcCtx = srcCanvas.getContext("2d");
+  srcCtx.drawImage(img, 0, 0);
+  const srcData = srcCtx.getImageData(0, 0, srcW, srcH).data;
+
+  const result = new Uint16Array(destN * destN);
+  for (let row = 0; row < destN; row++) {
+    const y0 = Math.floor((row / destN) * srcH);
+    const y1 = Math.max(y0 + 1, Math.floor(((row + 1) / destN) * srcH));
+    for (let col = 0; col < destN; col++) {
+      const x0 = Math.floor((col / destN) * srcW);
+      const x1 = Math.max(x0 + 1, Math.floor(((col + 1) / destN) * srcW));
+      result[row * destN + col] = classifyCellVotes(srcData, srcW, x0, x1, y0, y1);
+    }
+  }
+  return result;
+}
 
 autoFillBtn.addEventListener("click", () => {
   if (!overlayImg.src || overlayImg.style.display === "none") return;
@@ -1055,28 +1262,19 @@ autoFillBtn.addEventListener("click", () => {
   }
   pushUndo();
 
-  const off = document.createElement("canvas");
-  off.width = N;
-  off.height = N;
-  const offCtx = off.getContext("2d");
-  offCtx.drawImage(overlayImg, 0, 0, N, N);
-
-  let sample;
+  let classified;
   try {
-    sample = offCtx.getImageData(0, 0, N, N).data;
+    classified = classifyOverlayToGrid(overlayImg, N);
   } catch (e) {
     alert("Could not read the overlay image's pixel data: " + e.message);
     return;
   }
 
-  for (let row = 0; row < N; row++) {
-    for (let col = 0; col < N; col++) {
-      const idx = row * N + col;
-      const p = idx * 4;
-      grid[idx] = nearestTerrainId(sample[p], sample[p + 1], sample[p + 2]);
-    }
+  for (let i = 0; i < grid.length; i++) {
+    grid[i] = classified[i];
   }
   fullRedraw();
+  renderAutoFillSourceStatus();
   scheduleSave();
 });
 
@@ -1107,6 +1305,8 @@ document.getElementById("resetBtn").addEventListener("click", () => {
   overlayImg.style.display = "none";
   overlayFileInput.value = "";
   autoFillBtn.disabled = true;
+  overlaySourceInfo = null;
+  renderAutoFillSourceStatus();
   paintOpacityRange.value = 100;
   canvas.style.opacity = 1;
   brushSize = 1;

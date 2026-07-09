@@ -2,6 +2,9 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+<meta http-equiv="Pragma" content="no-cache">
+<meta http-equiv="Expires" content="0">
 <title>Zombie Terrain Editor</title>
 <link rel="stylesheet" href="style.css">
 </head>
@@ -43,7 +46,7 @@
           <button id="fetchMapBtn">Fetch Map &amp; Load as Overlay</button>
         </div>
         <p id="geocodeStatus" class="status-text"></p>
-        <p class="attribution">Map data &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors</p>
+        <p class="attribution">Map tiles &copy; <a href="https://carto.com/attributions" target="_blank" rel="noopener">CARTO</a>, map data &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors</p>
       </div>
       <div class="elevation-controls">
         <div class="location-row">
@@ -55,6 +58,7 @@
             <input type="number" id="grayscaleSizeInput" min="64" max="4096" value="1600">
           </label>
         </div>
+        <p id="elevationNativeInfo" class="status-text"></p>
         <div class="elevation-preview-wrap">
           <canvas id="elevationPreviewCanvas" width="320" height="320" title="Elevation preview (grayscale, dark = low, light = high)"></canvas>
         </div>
@@ -103,6 +107,7 @@
         <button id="removeOverlayBtn">Remove Overlay</button>
         <button id="autoFillBtn" disabled>Auto-fill from Overlay</button>
       </div>
+      <p id="autoFillSourceStatus" class="status-text"></p>
       <div class="canvas-wrap">
         <img id="overlayImg" alt="">
         <canvas id="gridCanvas"></canvas>
@@ -122,7 +127,7 @@
       <h2>Terrain Table</h2>
       <table id="terrainTable">
         <thead>
-          <tr><th>Name</th><th>Color</th><th>Coefficient</th><th></th></tr>
+          <tr><th>Name</th><th>Color</th><th title="Exposure index: 0 = full cover, 1 = fully visible">Exposure (0&ndash;1)</th><th></th></tr>
         </thead>
         <tbody id="terrainTableBody"></tbody>
       </table>
@@ -130,6 +135,6 @@
     </section>
   </main>
 
-  <script src="app.js"></script>
+  <script src="app.js?v=8"></script>
 </body>
 </html>
