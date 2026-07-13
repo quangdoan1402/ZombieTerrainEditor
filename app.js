@@ -766,12 +766,25 @@ async function fetchTileComposite(urlTemplate, lat, lon, areaMeters, maxZoom) {
   composite.width = plan.desiredPx;
   composite.height = plan.desiredPx;
   const compCtx = composite.getContext("2d");
+  // plan.left/top are fractional (a sub-pixel geographic offset), so drawing
+  // each tile at its raw tx*256-left position places it at a non-integer
+  // pixel. Some browsers (observed on Safari/macOS) rasterize that with a
+  // faint blended/gapped seam at tile edges instead of butting them exactly
+  // together — for elevation data those blended-away pixels decode to a
+  // corrupted value, and since the grayscale preview min-max normalizes the
+  // whole image, that seam stretches into a stark line. Rounding each
+  // tile's draw position to the nearest integer pixel keeps every tile
+  // exactly 256px apart (since 256 is itself an integer) while eliminating
+  // the sub-pixel placement that causes the seam; disabling image smoothing
+  // removes any remaining GPU-side blending since tiles are drawn 1:1, no
+  // scaling needed.
+  compCtx.imageSmoothingEnabled = false;
 
   await runWithConcurrency(
     plan.tileCoords,
     async ({ tx, ty }) => {
       const img = await fetchTileImage(urlTemplate, plan.zoom, tx, ty);
-      compCtx.drawImage(img, tx * 256 - plan.left, ty * 256 - plan.top);
+      compCtx.drawImage(img, Math.round(tx * 256 - plan.left), Math.round(ty * 256 - plan.top));
     },
     TILE_FETCH_CONCURRENCY
   );
