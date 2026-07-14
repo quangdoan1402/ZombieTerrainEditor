@@ -142,6 +142,15 @@ const speedKmhInput = document.getElementById("speedKmhInput");
 const computeSpeedBtn = document.getElementById("computeSpeedBtn");
 const exportElevationSpeedBtn = document.getElementById("exportElevationSpeedBtn");
 const elevationStatus = document.getElementById("elevationStatus");
+const previewBtn = document.getElementById("previewBtn");
+const previewElevationBtn = document.getElementById("previewElevationBtn");
+const previewElevationSpeedBtn = document.getElementById("previewElevationSpeedBtn");
+const exportPreviewModal = document.getElementById("exportPreviewModal");
+const exportPreviewTitle = document.getElementById("exportPreviewTitle");
+const exportPreviewText = document.getElementById("exportPreviewText");
+const previewSourceCanvas = document.getElementById("previewSourceCanvas");
+const previewExportCanvas = document.getElementById("previewExportCanvas");
+const exportPreviewCloseBtn = document.getElementById("exportPreviewCloseBtn");
 
 let isPainting = false;
 let lastPaintedIndex = -1;
@@ -944,23 +953,140 @@ function invalidateElevationState() {
   elevationSrcSize = 0;
   computeSpeedBtn.disabled = true;
   exportElevationBtn.disabled = true;
+  previewElevationBtn.disabled = true;
   exportElevationSpeedBtn.disabled = true;
+  previewElevationSpeedBtn.disabled = true;
   downloadGrayscaleBtn.disabled = true;
   elevationNativeInfo.textContent = "";
   elevationPreviewCanvas.getContext("2d").clearRect(0, 0, elevationPreviewCanvas.width, elevationPreviewCanvas.height);
 }
 
+// gridData is indexed [row * n + col] with row 0 = north (screen top) and
+// col 0 = west (screen left), matching the map tiles it was painted/decoded from.
+// The solver expects CSV row i to vary with x (increasing east) and CSV column j
+// to vary with y (increasing north), so this transposes and flips to match --
+// the same reorientation applied to the MATLAB-exported speed matrix.
+function reorientForExport(gridData, n) {
+  const out = new Array(n * n);
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < n; j++) {
+      out[i * n + j] = gridData[(n - 1 - j) * n + i];
+    }
+  }
+  return out;
+}
+
+// Undoes reorientForExport the way the solver actually consumes it (CSV row i
+// -> x, increasing east; CSV column j -> y, increasing north), laid back out
+// north-up (screen row 0 = north) so it can be compared directly against the
+// original painted/fetched grid for the preview feature below.
+function reconstructFromOriented(oriented, n) {
+  const disp = new Array(n * n);
+  for (let screenRow = 0; screenRow < n; screenRow++) {
+    for (let screenCol = 0; screenCol < n; screenCol++) {
+      const x = screenCol;
+      const y = n - 1 - screenRow;
+      disp[screenRow * n + screenCol] = oriented[x * n + y];
+    }
+  }
+  return disp;
+}
+
+function renderTerrainGridToCanvas(idGrid, n, canvas) {
+  canvas.width = n;
+  canvas.height = n;
+  const c = canvas.getContext("2d");
+  const imgData = c.createImageData(n, n);
+  const data = imgData.data;
+  for (let k = 0; k < n * n; k++) {
+    const terrain = idToTerrain.get(idGrid[k]) || terrainTypes[0];
+    const { r, g, b } = hexToRgb(terrain.color);
+    const p = k * 4;
+    data[p] = r;
+    data[p + 1] = g;
+    data[p + 2] = b;
+    data[p + 3] = 255;
+  }
+  c.putImageData(imgData, 0, 0);
+}
+
+function renderNumericGridToCanvas(arr, n, canvas) {
+  canvas.width = n;
+  canvas.height = n;
+  const c = canvas.getContext("2d");
+  let min = Infinity;
+  let max = -Infinity;
+  for (let k = 0; k < arr.length; k++) {
+    if (arr[k] < min) min = arr[k];
+    if (arr[k] > max) max = arr[k];
+  }
+  const range = Math.max(1e-9, max - min);
+  const imgData = c.createImageData(n, n);
+  const data = imgData.data;
+  for (let k = 0; k < n * n; k++) {
+    const gray = Math.round(((arr[k] - min) / range) * 255);
+    const p = k * 4;
+    data[p] = gray;
+    data[p + 1] = gray;
+    data[p + 2] = gray;
+    data[p + 3] = 255;
+  }
+  c.putImageData(imgData, 0, 0);
+}
+
+function csvSnippet(oriented, n, maxRows, maxCols) {
+  const rows = Math.min(n, maxRows);
+  const cols = Math.min(n, maxCols);
+  let text = `// ${rows} of ${n} CSV rows, ${cols} of ${n} columns each (row varies with x/east, column with y/north)\n`;
+  for (let i = 0; i < rows; i++) {
+    const vals = [];
+    for (let j = 0; j < cols; j++) {
+      const v = oriented[i * n + j];
+      vals.push(typeof v === "number" && !Number.isInteger(v) ? v.toFixed(4) : String(v));
+    }
+    text += vals.join(", ") + (cols < n ? ", ..." : "") + "\n";
+  }
+  if (rows < n) text += "...\n";
+  return text;
+}
+
+// Shows a preview of what exportGridAsCsv would produce: a side-by-side
+// comparison of the current grid against that CSV read back the way the
+// solver reads it, plus a literal snippet of the exported values.
+function showExportPreview({ title, visualGrid, csvGrid, mode, n }) {
+  exportPreviewTitle.textContent = title;
+
+  const orientedVisual = reorientForExport(visualGrid, n);
+  const reconstructed = reconstructFromOriented(orientedVisual, n);
+
+  if (mode === "terrain") {
+    renderTerrainGridToCanvas(visualGrid, n, previewSourceCanvas);
+    renderTerrainGridToCanvas(reconstructed, n, previewExportCanvas);
+  } else {
+    renderNumericGridToCanvas(visualGrid, n, previewSourceCanvas);
+    renderNumericGridToCanvas(reconstructed, n, previewExportCanvas);
+  }
+
+  const orientedCsv = reorientForExport(csvGrid, n);
+  exportPreviewText.textContent = csvSnippet(orientedCsv, n, 6, 8);
+
+  exportPreviewModal.hidden = false;
+}
+
+exportPreviewCloseBtn.addEventListener("click", () => {
+  exportPreviewModal.hidden = true;
+});
+exportPreviewModal.addEventListener("click", (e) => {
+  if (e.target === exportPreviewModal) exportPreviewModal.hidden = true;
+});
+
 function exportGridAsCsv(gridData, n, filename) {
-  // gridData is indexed [row * n + col] with row 0 = north (screen top) and
-  // col 0 = west (screen left), matching the map tiles it was painted/decoded from.
-  // The solver expects CSV row i to vary with x (increasing east) and CSV column j
-  // to vary with y (increasing north), so this transposes and flips to match --
-  // the same reorientation applied to the MATLAB-exported speed matrix.
+  const oriented = reorientForExport(gridData, n);
   const lines = new Array(n);
   for (let i = 0; i < n; i++) {
     const values = new Array(n);
     for (let j = 0; j < n; j++) {
-      values[j] = gridData[(n - 1 - j) * n + i];
+      values[j] = oriented[i * n + j];
     }
     lines[i] = values.join(",");
   }
@@ -1033,8 +1159,10 @@ fetchElevationBtn.addEventListener("click", async () => {
     updateElevationPreview();
     computeSpeedBtn.disabled = false;
     exportElevationBtn.disabled = false;
+    previewElevationBtn.disabled = false;
     downloadGrayscaleBtn.disabled = false;
     exportElevationSpeedBtn.disabled = true;
+    previewElevationSpeedBtn.disabled = true;
     elevationSpeedGrid = null;
     elevationStatus.textContent = `Fetched elevation for ${areaMeters}m × ${areaMeters}m at native ${desiredPx}×${desiredPx}.`;
   } catch (e) {
@@ -1059,12 +1187,24 @@ computeSpeedBtn.addEventListener("click", () => {
   const slopeGrid = computeSlopeGrid(elevationSrcGrid, elevationSrcSize, elevationAreaMeters);
   elevationSpeedGrid = computeWalkingSpeedGrid(slopeGrid, params);
   exportElevationSpeedBtn.disabled = false;
+  previewElevationSpeedBtn.disabled = false;
   elevationStatus.textContent = "Computed walking speed from elevation slope.";
 });
 
 exportElevationBtn.addEventListener("click", () => {
   if (!elevationSrcGrid) return;
   exportGridAsCsv(elevationSrcGrid, elevationSrcSize, `elevation_meters_${elevationSrcSize}x${elevationSrcSize}.csv`);
+});
+
+previewElevationBtn.addEventListener("click", () => {
+  if (!elevationSrcGrid) return;
+  showExportPreview({
+    title: `Elevation CSV preview (${elevationSrcSize}×${elevationSrcSize})`,
+    visualGrid: elevationSrcGrid,
+    csvGrid: elevationSrcGrid,
+    mode: "numeric",
+    n: elevationSrcSize,
+  });
 });
 
 downloadGrayscaleBtn.addEventListener("click", () => {
@@ -1089,6 +1229,17 @@ downloadGrayscaleBtn.addEventListener("click", () => {
 exportElevationSpeedBtn.addEventListener("click", () => {
   if (!elevationSpeedGrid) return;
   exportGridAsCsv(elevationSpeedGrid, elevationSrcSize, `elevationSpeed_${elevationSrcSize}x${elevationSrcSize}.csv`);
+});
+
+previewElevationSpeedBtn.addEventListener("click", () => {
+  if (!elevationSpeedGrid) return;
+  showExportPreview({
+    title: `Elevation speed CSV preview (${elevationSrcSize}×${elevationSrcSize})`,
+    visualGrid: elevationSpeedGrid,
+    csvGrid: elevationSpeedGrid,
+    mode: "numeric",
+    n: elevationSrcSize,
+  });
 });
 
 geocodeSearchBtn.addEventListener("click", async () => {
@@ -1369,6 +1520,20 @@ document.getElementById("exportBtn").addEventListener("click", () => {
     coefficients[i] = idToTerrain.get(grid[i]).coefficient;
   }
   exportGridAsCsv(coefficients, N, `terrain_${N}x${N}.csv`);
+});
+
+previewBtn.addEventListener("click", () => {
+  const coefficients = new Float64Array(N * N);
+  for (let i = 0; i < grid.length; i++) {
+    coefficients[i] = idToTerrain.get(grid[i]).coefficient;
+  }
+  showExportPreview({
+    title: `Terrain CSV preview (${N}×${N})`,
+    visualGrid: grid,
+    csvGrid: coefficients,
+    mode: "terrain",
+    n: N,
+  });
 });
 
 /* ---------- Init ---------- */

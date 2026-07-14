@@ -26,6 +26,7 @@
         <button id="undoBtn" disabled title="Ctrl+Z">Undo</button>
         <button id="redoBtn" disabled title="Ctrl+Shift+Z / Ctrl+Y">Redo</button>
         <button id="exportBtn">Export CSV</button>
+        <button id="previewBtn">Preview CSV Orientation</button>
         <button id="resetBtn" class="danger">Reset</button>
       </div>
       <div class="location-controls">
@@ -52,6 +53,7 @@
         <div class="location-row">
           <button id="fetchElevationBtn">Fetch Elevation (same lat/lon &amp; area above)</button>
           <button id="exportElevationBtn" disabled>Export Elevation CSV</button>
+          <button id="previewElevationBtn" disabled>Preview CSV Orientation</button>
           <button id="downloadGrayscaleBtn" disabled>Download Grayscale PNG</button>
           <label title="Output pixel size for the grayscale preview/PNG (upsampled with smoothing, not extra real detail beyond the source tiles)">
             Image size (px)
@@ -87,6 +89,7 @@
         <div class="location-row">
           <button id="computeSpeedBtn" disabled>Compute Walking Speed from Elevation</button>
           <button id="exportElevationSpeedBtn" disabled>Export Elevation Speed CSV</button>
+          <button id="previewElevationSpeedBtn" disabled>Preview CSV Orientation</button>
         </div>
         <p id="elevationStatus" class="status-text"></p>
         <p class="attribution">Elevation: Terrain Tiles (AWS Open Data), Terrarium-encoded, SRTM/GMTED/ETOPO1 mosaics &mdash; same source Tangram Heightmapper uses.</p>
@@ -135,6 +138,45 @@
     </section>
   </main>
 
-  <script src="app.js?v=12"></script>
+  <div id="exportPreviewModal" class="modal-backdrop" hidden>
+    <div class="modal">
+      <div class="modal-header">
+        <h3 id="exportPreviewTitle">Export preview</h3>
+        <button id="exportPreviewCloseBtn" class="modal-close" aria-label="Close">&times;</button>
+      </div>
+      <p class="modal-hint">
+        "Reconstructed from CSV" replays the exported file exactly the way the C++ solver reads it
+        (CSV row &rarr; x, increasing east; CSV column &rarr; y, increasing north) and lays that out
+        north-up. It should look identical to the reference on the left. If it looks rotated or
+        mirrored, the export orientation is wrong.
+      </p>
+      <div class="preview-compare">
+        <div class="preview-col">
+          <div class="preview-label">Reference (current grid)</div>
+          <div class="compass-wrap">
+            <span class="compass compass-n">N</span>
+            <span class="compass compass-s">S</span>
+            <span class="compass compass-w">W</span>
+            <span class="compass compass-e">E</span>
+            <canvas id="previewSourceCanvas"></canvas>
+          </div>
+        </div>
+        <div class="preview-col">
+          <div class="preview-label">Reconstructed from exported CSV</div>
+          <div class="compass-wrap">
+            <span class="compass compass-n">N</span>
+            <span class="compass compass-s">S</span>
+            <span class="compass compass-w">W</span>
+            <span class="compass compass-e">E</span>
+            <canvas id="previewExportCanvas"></canvas>
+          </div>
+        </div>
+      </div>
+      <h4>Raw CSV values (top-left corner of the exported file)</h4>
+      <pre id="exportPreviewText"></pre>
+    </div>
+  </div>
+
+  <script src="app.js?v=13"></script>
 </body>
 </html>
