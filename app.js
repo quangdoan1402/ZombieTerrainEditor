@@ -951,13 +951,18 @@ function invalidateElevationState() {
 }
 
 function exportGridAsCsv(gridData, n, filename) {
+  // gridData is indexed [row * n + col] with row 0 = north (screen top) and
+  // col 0 = west (screen left), matching the map tiles it was painted/decoded from.
+  // The solver expects CSV row i to vary with x (increasing east) and CSV column j
+  // to vary with y (increasing north), so this transposes and flips to match --
+  // the same reorientation applied to the MATLAB-exported speed matrix.
   const lines = new Array(n);
-  for (let row = 0; row < n; row++) {
+  for (let i = 0; i < n; i++) {
     const values = new Array(n);
-    for (let col = 0; col < n; col++) {
-      values[col] = gridData[row * n + col];
+    for (let j = 0; j < n; j++) {
+      values[j] = gridData[(n - 1 - j) * n + i];
     }
-    lines[row] = values.join(",");
+    lines[i] = values.join(",");
   }
   const csv = lines.join("\n");
   const blob = new Blob([csv], { type: "text/csv" });
