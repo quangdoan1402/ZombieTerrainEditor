@@ -934,6 +934,7 @@ function renderGrayscale(src, srcSize, destCanvas) {
     }
   }
   dctx.putImageData(imgData, 0, 0);
+  return { min, max };
 }
 
 function invalidateElevationState() {
@@ -990,9 +991,10 @@ function updateElevationPreview() {
   const size = getGrayscaleSize();
   elevationPreviewCanvas.width = size;
   elevationPreviewCanvas.height = size;
-  renderGrayscale(elevationSrcGrid, elevationSrcSize, elevationPreviewCanvas);
+  const { min, max } = renderGrayscale(elevationSrcGrid, elevationSrcSize, elevationPreviewCanvas);
   const realPixels = elevationSrcSize * elevationSrcSize;
   elevationNativeInfo.textContent =
+    `Elevation range: ${min.toFixed(1)}m to ${max.toFixed(1)}m (black = ${min.toFixed(1)}m, white = ${max.toFixed(1)}m). ` +
     `True resolution: ${elevationSrcSize}×${elevationSrcSize} px (${realPixels.toLocaleString()} real data points). ` +
     `Preview/export currently at ${size}×${size} px (${describeResolutionRelation(size, elevationSrcSize)}).`;
 }
