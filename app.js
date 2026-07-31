@@ -382,6 +382,8 @@ function saveToStorage() {
     defaultTerrainId,
     displaySizePx,
     brushSize,
+    planner:
+      typeof plannerSerialize === "function" ? plannerSerialize() : undefined,
   };
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
@@ -413,6 +415,7 @@ function createGrid(newN, fillId) {
   defaultTerrainId = fillId;
   sizeCanvas();
   fullRedraw();
+  if (typeof plannerOnGridResized === "function") plannerOnGridResized(N);
 }
 
 function computeAutoDisplaySize(n) {
@@ -424,6 +427,7 @@ function sizeCanvas() {
   canvas.height = N;
   canvas.style.width = displaySizePx + "px";
   canvas.style.height = displaySizePx + "px";
+  if (typeof plannerOnCanvasResized === "function") plannerOnCanvasResized();
 }
 
 function gridHasNonDefaultPaint() {
@@ -494,6 +498,13 @@ function paintAt(clientX, clientY) {
 }
 
 canvas.addEventListener("mousedown", (e) => {
+  // Planner modes (blob/density/target/start) take over the canvas; terrain
+  // painting only runs in the default mode. Guarded so app.js still works
+  // standalone without planner.js.
+  if (typeof plannerHandlesPointer === "function" && plannerHandlesPointer()) {
+    plannerPointerDown(e);
+    return;
+  }
   pushUndo();
   isPainting = true;
   lastPaintedIndex = -1;
@@ -501,6 +512,10 @@ canvas.addEventListener("mousedown", (e) => {
 });
 
 canvas.addEventListener("mousemove", (e) => {
+  if (typeof plannerHandlesPointer === "function" && plannerHandlesPointer()) {
+    plannerPointerMove(e);
+    return;
+  }
   if (!isPainting) return;
   paintAt(e.clientX, e.clientY);
 });
@@ -1573,6 +1588,9 @@ function initState(saved) {
   renderPalette();
   renderTerrainTable();
   fullRedraw();
+  // On first page load planner.js isn't parsed yet (it loads after app.js and
+  // initializes itself); this guarded call covers runtime re-inits (Reset).
+  if (typeof plannerInit === "function") plannerInit(saved ? saved.planner : null);
 }
 
 initState(loadFromStorage());

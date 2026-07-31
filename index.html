@@ -114,6 +114,7 @@
       <div class="canvas-wrap">
         <img id="overlayImg" alt="">
         <canvas id="gridCanvas"></canvas>
+        <canvas id="plannerCanvas"></canvas>
       </div>
     </section>
 
@@ -126,6 +127,55 @@
         <input type="range" id="brushSizeInput" min="1" max="25" step="1" value="1">
         <span id="brushSizeLabel">1</span>
       </label>
+
+      <h2>Path Planner</h2>
+      <div class="planner-panel">
+        <div id="plannerModes" class="planner-modes">
+          <button data-mode="terrain" class="mode-btn active" title="Normal terrain painting">Paint terrain</button>
+          <button data-mode="blob" class="mode-btn" title="Click the map to drop a Gaussian population blob">Place blob</button>
+          <button data-mode="density" class="mode-btn" title="Paint zombie density with the brush">Paint density</button>
+          <button data-mode="densityErase" class="mode-btn" title="Erase painted density">Erase density</button>
+          <button data-mode="target" class="mode-btn" title="Drag a rectangle for the safe-zone target">Draw target</button>
+          <button data-mode="start" class="mode-btn" title="Click to set the path start point">Pick start</button>
+        </div>
+        <p id="plannerHint" class="status-text"></p>
+        <div class="planner-grid">
+          <label title="Peak density added by one blob">Blob amplitude
+            <input type="number" id="blobAmpInput" value="1" step="any" min="0">
+          </label>
+          <label title="Gaussian sigma of a blob, in meters">Blob &sigma; (m)
+            <input type="number" id="blobSigmaInput" value="30" step="any" min="1">
+          </label>
+          <label title="Density painted per brush stroke">Brush density
+            <input type="number" id="densityValueInput" value="1" step="any" min="0">
+          </label>
+          <label title="Evacuation deadline, in hours">Time horizon T (h)
+            <input type="number" id="plannerTimeInput" value="1.0" step="any" min="0.01">
+          </label>
+          <label title="Diffusion coefficient of the zombie density (km^2/h)">Kappa
+            <input type="number" id="plannerKappaInput" value="0.01" step="any" min="0">
+          </label>
+          <label title="Density value held at the domain edge">Boundary value
+            <input type="number" id="plannerBoundaryInput" value="200" step="any">
+          </label>
+          <label title="Used when no elevation-derived walking speed is available">Fallback speed (km/h)
+            <input type="number" id="plannerSpeedInput" value="5" step="any" min="0.1">
+          </label>
+        </div>
+        <div class="planner-buttons">
+          <button id="findPathBtn">Find Optimal Path</button>
+          <button id="retraceBtn" disabled title="Re-trace from a new start without re-solving">Re-trace from start</button>
+          <button id="clearDensityBtn">Clear density</button>
+          <button id="clearTargetBtn">Clear target/start</button>
+        </div>
+        <div class="planner-toggles">
+          <label><input type="checkbox" id="showDensityChk" checked> Density</label>
+          <label><input type="checkbox" id="showTargetChk" checked> Target</label>
+          <label><input type="checkbox" id="showPathChk" checked> Path</label>
+          <label><input type="checkbox" id="showHeatmapChk"> Value heatmap</label>
+        </div>
+        <p id="plannerStatus" class="status-text"></p>
+      </div>
 
       <h2>Terrain Table</h2>
       <table id="terrainTable">
@@ -178,5 +228,6 @@
   </div>
 
   <script src="app.js?v=13"></script>
+  <script src="planner.js?v=1"></script>
 </body>
 </html>

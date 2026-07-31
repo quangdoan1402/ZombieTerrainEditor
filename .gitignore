@@ -1,0 +1,4 @@
+server/jobs/
+server/native/solver_cli
+server/venv/
+__pycache__/
