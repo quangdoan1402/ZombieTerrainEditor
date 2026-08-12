@@ -29,7 +29,11 @@ let plannerApiBase = "";
 let plannerMode = "terrain";
 let plannerDensity = new Float32Array(0); // screen-indexed, N*N
 let plannerBlobs = []; // {row, col, amp, sigmaM}
-let plannerTargetRect = null; // {r0, c0, r1, c1} normalized (r0<=r1, c0<=c1)
+/* Safe zones. Each drag appends a rectangle; the target set the solver receives
+   is their union, so several disjoint exits are fine — the HJB solver treats the
+   target as an arbitrary set of cells, not a shape. The last entry is the one
+   currently being dragged. */
+let plannerTargetRects = []; // [{r0, c0, r1, c1}] normalized (r0<=r1, c0<=c1)
 let plannerStart = null; // {row, col}
 let plannerJobId = null;
 let plannerPath = null; // backend path object, solver coords
@@ -105,6 +109,10 @@ document.querySelectorAll("#plannerModes .mode-btn").forEach((b) => {
 
 function plannerPointerDown(e) {
   const { row, col } = clientToCell(e.clientX, e.clientY);
+  // One history entry per interaction: this fires once per mousedown, so a
+  // density drag or a zone drag is a single undo step, not one per cell.
+  pushUndo(plannerMode === "density" || plannerMode === "densityErase"
+    ? "density" : "planner");
   if (plannerMode === "blob") {
     plannerBlobs.push({
       row,
@@ -118,8 +126,9 @@ function plannerPointerDown(e) {
     plannerPainting = true;
     plannerPaintDensityAt(row, col);
   } else if (plannerMode === "target") {
+    // Each drag starts a new safe zone rather than replacing the previous one
     plannerDragAnchor = { row, col };
-    plannerTargetRect = { r0: row, c0: col, r1: row, c1: col };
+    plannerTargetRects.push({ r0: row, c0: col, r1: row, c1: col });
     plannerRedraw();
   } else if (plannerMode === "start") {
     plannerStart = { row, col };
@@ -133,8 +142,9 @@ function plannerPointerMove(e) {
   const { row, col } = clientToCell(e.clientX, e.clientY);
   if (plannerPainting && (plannerMode === "density" || plannerMode === "densityErase")) {
     plannerPaintDensityAt(row, col);
-  } else if (plannerDragAnchor && plannerMode === "target") {
-    plannerTargetRect = {
+  } else if (plannerDragAnchor && plannerMode === "target" && plannerTargetRects.length) {
+    // Resize the zone currently being dragged (always the last one)
+    plannerTargetRects[plannerTargetRects.length - 1] = {
       r0: Math.min(plannerDragAnchor.row, row),
       c0: Math.min(plannerDragAnchor.col, col),
       r1: Math.max(plannerDragAnchor.row, row),
@@ -179,6 +189,11 @@ function plannerAreaMeters() {
 /* Screen-indexed Float64Array of the initial density: brush layer + blobs. */
 function plannerBuildInitialGrid() {
   const out = new Float64Array(N * N);
+  // Defensive: any path that leaves the density sized for a different N would
+  // otherwise throw RangeError here and abort whatever called us.
+  if (plannerDensity.length !== out.length) {
+    plannerDensity = new Float32Array(N * N);
+  }
   out.set(plannerDensity);
   const cellsPerMeter = N / plannerAreaMeters();
   for (const b of plannerBlobs) {
@@ -242,11 +257,10 @@ function plannerBuildTerrainGrid() {
 
 function plannerBuildTargetGrid() {
   const out = new Float64Array(N * N);
-  if (plannerTargetRect) {
-    const { r0, c0, r1, c1 } = plannerTargetRect;
+  for (const { r0, c0, r1, c1 } of plannerTargetRects) {
     for (let r = r0; r <= r1; r++) {
       for (let c = c0; c <= c1; c++) {
-        out[r * N + c] = 1;
+        out[r * N + c] = 1; // union: overlapping zones are harmless
       }
     }
   }
@@ -296,8 +310,8 @@ async function plannerApi(path, payload) {
 }
 
 findPathBtn.addEventListener("click", async () => {
-  if (!plannerTargetRect) {
-    plannerSetStatus("Draw a target rectangle first.", true);
+  if (!plannerTargetRects.length) {
+    plannerSetStatus("Draw at least one target rectangle first.", true);
     return;
   }
   if (!plannerStart) {
@@ -422,14 +436,24 @@ retraceBtn.addEventListener("click", async () => {
 });
 
 document.getElementById("clearDensityBtn").addEventListener("click", () => {
+  pushUndo("density");
   plannerDensity.fill(0);
   plannerBlobs = [];
   plannerRedraw();
   scheduleSave();
 });
 
+document.getElementById("removeLastTargetBtn").addEventListener("click", () => {
+  if (!plannerTargetRects.length) return;
+  pushUndo("planner");
+  plannerTargetRects.pop();
+  plannerRedraw();
+  scheduleSave();
+});
+
 document.getElementById("clearTargetBtn").addEventListener("click", () => {
-  plannerTargetRect = null;
+  pushUndo("planner");
+  plannerTargetRects = [];
   plannerStart = null;
   plannerPath = null;
   retraceBtn.disabled = true;
@@ -754,15 +778,23 @@ function plannerRedraw() {
   }
 
   // Target rectangle
-  if (showTargetChk.checked && plannerTargetRect) {
-    const { r0, c0, r1, c1 } = plannerTargetRect;
-    const a = plannerCellRect(r0, c0);
-    const bpx = plannerCellRect(r1 + 1, c1 + 1);
-    plannerCtx.fillStyle = "rgba(60,200,90,0.25)";
-    plannerCtx.fillRect(a.x, a.y, bpx.x - a.x, bpx.y - a.y);
-    plannerCtx.strokeStyle = "rgba(60,220,100,0.95)";
-    plannerCtx.lineWidth = 2;
-    plannerCtx.strokeRect(a.x, a.y, bpx.x - a.x, bpx.y - a.y);
+  if (showTargetChk.checked) {
+    plannerTargetRects.forEach(({ r0, c0, r1, c1 }, k) => {
+      const a = plannerCellRect(r0, c0);
+      const bpx = plannerCellRect(r1 + 1, c1 + 1);
+      plannerCtx.fillStyle = "rgba(60,200,90,0.25)";
+      plannerCtx.fillRect(a.x, a.y, bpx.x - a.x, bpx.y - a.y);
+      plannerCtx.strokeStyle = "rgba(60,220,100,0.95)";
+      plannerCtx.lineWidth = 2;
+      plannerCtx.strokeRect(a.x, a.y, bpx.x - a.x, bpx.y - a.y);
+      // Number the zones once there is more than one, so "remove last" is unambiguous
+      if (plannerTargetRects.length > 1) {
+        plannerCtx.fillStyle = "rgba(20,50,25,0.85)";
+        plannerCtx.font = "bold 13px system-ui, sans-serif";
+        plannerCtx.textBaseline = "top";
+        plannerCtx.fillText(String(k + 1), a.x + 4, a.y + 3);
+      }
+    });
   }
 
   // Path. During playback the traveled part stays solid and the rest fades,
@@ -840,13 +872,60 @@ function plannerRedraw() {
   }
 }
 
+/* ---------- Undo integration ---------- */
+/* app.js owns the history; these two hooks let a snapshot carry the planner's
+   state. `reusable` is the previous snapshot's planner state, passed only when
+   app.js has verified the density grid is unchanged since — then its 1 MB copy
+   can be shared instead of cloned again. */
+
+function plannerSnapshot(reusable) {
+  return {
+    density: reusable ? reusable.density : plannerDensity.slice(),
+    // pushed / index-assigned, but their elements are replaced not mutated
+    blobs: plannerBlobs.map((b) => ({ ...b })),
+    targetRects: plannerTargetRects.map((r) => ({ ...r })),
+    start: plannerStart ? { ...plannerStart } : null,
+    // replaced wholesale on each solve, so a reference is safe
+    path: plannerPath,
+    heatmap: plannerHeatmap,
+    jobId: plannerJobId,
+    frames: animFrames,
+    framesJobId: animFramesJobId,
+    valueFrames: animValueFrames,
+    valueFramesJobId: animValueFramesJobId,
+  };
+}
+
+function plannerRestore(s) {
+  plannerDensity =
+    s.density && s.density.length === N * N
+      ? Float32Array.from(s.density)
+      : new Float32Array(N * N);
+  plannerBlobs = s.blobs.map((b) => ({ ...b }));
+  plannerTargetRects = s.targetRects.map((r) => ({ ...r }));
+  plannerStart = s.start ? { ...s.start } : null;
+  plannerPath = s.path;
+  plannerHeatmap = s.heatmap;
+  plannerJobId = s.jobId;
+  animFrames = s.frames;
+  animFramesJobId = s.framesJobId;
+  animValueFrames = s.valueFrames;
+  animValueFramesJobId = s.valueFramesJobId;
+
+  animStop();
+  animTime = 0;
+  retraceBtn.disabled = plannerJobId === null;
+  plannerUpdatePlaybackUI();
+  plannerRedraw();
+}
+
 /* ---------- Persistence / lifecycle ---------- */
 
 function plannerSerialize() {
   return {
     density: Array.from(plannerDensity, (v) => Math.round(v * 1000) / 1000),
     blobs: plannerBlobs,
-    targetRect: plannerTargetRect,
+    targetRects: plannerTargetRects,
     start: plannerStart,
     tHours: plannerTimeInput.value,
     kappa: plannerKappaInput.value,
@@ -863,7 +942,7 @@ function plannerSerialize() {
 function plannerInit(saved) {
   plannerDensity = new Float32Array(N * N);
   plannerBlobs = [];
-  plannerTargetRect = null;
+  plannerTargetRects = [];
   plannerStart = null;
   plannerJobId = null;
   plannerPath = null;
@@ -882,7 +961,11 @@ function plannerInit(saved) {
       plannerDensity = Float32Array.from(saved.density);
     }
     if (Array.isArray(saved.blobs)) plannerBlobs = saved.blobs;
-    if (saved.targetRect) plannerTargetRect = saved.targetRect;
+    if (Array.isArray(saved.targetRects)) {
+      plannerTargetRects = saved.targetRects;
+    } else if (saved.targetRect) {
+      plannerTargetRects = [saved.targetRect]; // migrate the pre-multi-zone format
+    }
     if (saved.start) plannerStart = saved.start;
     if (saved.tHours !== undefined) plannerTimeInput.value = saved.tHours;
     if (saved.kappa !== undefined) plannerKappaInput.value = saved.kappa;
@@ -904,7 +987,7 @@ function plannerOnGridResized(newN) {
   // Cell-indexed layers don't survive an N change
   plannerDensity = new Float32Array(newN * newN);
   plannerBlobs = [];
-  plannerTargetRect = null;
+  plannerTargetRects = [];
   plannerStart = null;
   plannerPath = null;
   plannerHeatmap = null;

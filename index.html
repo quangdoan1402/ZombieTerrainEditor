@@ -11,10 +11,196 @@
 <body>
   <header>
     <h1>Zombie Terrain Editor</h1>
-    <p class="subtitle">Paint a terrain map, export an N&times;N coefficient CSV for <code>CCSVToArray</code>.</p>
+    <p class="subtitle">Plan the optimal escape from a zombie horde on a real map.</p>
+    <nav class="tab-bar" id="tabBar">
+      <button id="tabGuided" class="tab-btn active" type="button">Guided</button>
+      <button id="tabDev" class="tab-btn" type="button">Developer</button>
+    </nav>
   </header>
 
-  <main>
+  <div id="guidedPanel">
+    <ol class="wizard-dots" id="wizardDots">
+      <li data-step="1"><span class="dot-num">1</span> Location</li>
+      <li data-step="2"><span class="dot-num">2</span> Terrain</li>
+      <li data-step="3"><span class="dot-num">3</span> Zombies</li>
+      <li data-step="4"><span class="dot-num">4</span> Escape</li>
+      <li data-step="5"><span class="dot-num">5</span> Run</li>
+    </ol>
+
+    <!-- Step 1 -->
+    <section class="wizard-card" data-step="1">
+      <h2><span class="step-badge">1</span> Where are you?</h2>
+      <p class="wizard-instruction">
+        Pick a real place and we'll pull in its map and its hills. Search for anywhere —
+        a campus, a neighbourhood, your hometown. The hills matter: the model works out
+        how fast you can run from how steep the ground is.
+      </p>
+      <div class="wizard-row">
+        <input type="text" id="wzPlaceInput" class="grow" placeholder="e.g. Kenyon College, Gambier OH">
+        <button id="wzSearchBtn" type="button">Search</button>
+      </div>
+      <div id="wzGeoResults" class="wizard-results"></div>
+      <div class="wizard-row">
+        <label>How much ground?
+          <select id="wzAreaSelect">
+            <option value="300">300 m — a few blocks</option>
+            <option value="500" selected>500 m — a campus</option>
+            <option value="1000">1 km — a village</option>
+            <option value="2000">2 km — a small town</option>
+          </select>
+        </label>
+        <label>Detail
+          <select id="wzQualitySelect">
+            <option value="101">Fast</option>
+            <option value="201" selected>Balanced</option>
+            <option value="301">Detailed</option>
+            <option value="401">Very detailed</option>
+            <option value="501">Maximum</option>
+          </select>
+        </label>
+      </div>
+      <p id="wzQualityNote" class="wizard-note"></p>
+      <label class="wizard-check">
+        <input type="checkbox" id="wzUseHillsChk" checked> Also use the hills (recommended — sets your running speed)
+      </label>
+      <div class="wizard-row">
+        <button id="wzLoadMapBtn" class="primary" type="button">Load this place</button>
+        <button id="wzSkipLocationBtn" class="link-btn" type="button">Skip — use flat ground instead</button>
+      </div>
+      <p id="wzStep1Status" class="status-text"></p>
+    </section>
+
+    <!-- Step 2 -->
+    <section class="wizard-card" data-step="2" hidden>
+      <h2><span class="step-badge">2</span> Mark the terrain</h2>
+      <p class="wizard-instruction">
+        Zombies spot you more easily in the open than under tree cover. Let the map fill
+        this in for you, then fix anything it got wrong by painting directly on the map.
+      </p>
+      <div class="wizard-row">
+        <button id="wzAutoFillBtn" class="primary" type="button">Fill it in from the map</button>
+        <label class="inline-range">Brush size
+          <input type="range" id="wzBrushRange" min="1" max="25" step="1" value="1">
+          <span id="wzBrushLabel">1</span>
+        </label>
+      </div>
+      <p class="wizard-note">Click a terrain below to select it, then paint on the map. The slider sets how easily zombies spot you there.</p>
+      <div id="wzTerrainList" class="wz-terrain-list"></div>
+      <p id="wzStep2Status" class="status-text"></p>
+    </section>
+
+    <!-- Step 3 -->
+    <section class="wizard-card" data-step="3" hidden>
+      <h2><span class="step-badge">3</span> Place the zombies</h2>
+      <p class="wizard-instruction">
+        Now put the horde on the map. Drop a crowd where lots of people would have been —
+        a dining hall, a dorm, a stadium — or paint them in by hand. They'll spread out
+        over time on their own.
+      </p>
+      <div class="wizard-row" id="wzZombieModes">
+        <button data-wzmode="blob" class="mode-btn" type="button">Drop a crowd</button>
+        <button data-wzmode="density" class="mode-btn" type="button">Paint zombies</button>
+        <button data-wzmode="densityErase" class="mode-btn" type="button">Erase</button>
+        <button id="wzClearDensityBtn" type="button">Clear all</button>
+      </div>
+      <div class="wizard-row">
+        <label>How many?
+          <input type="number" id="wzBlobAmp" value="1" step="any" min="0">
+        </label>
+        <label>How spread out? (m)
+          <input type="number" id="wzBlobSigma" value="30" step="any" min="1">
+        </label>
+      </div>
+      <p id="wzStep3Status" class="status-text"></p>
+    </section>
+
+    <!-- Step 4 -->
+    <section class="wizard-card" data-step="4" hidden>
+      <h2><span class="step-badge">4</span> Set the escape</h2>
+      <p class="wizard-instruction">
+        Draw the safe zone you're running to, drop yourself somewhere on the map, and say
+        how long you've got. Too short a deadline and there's no route that works — the
+        model will tell you so.
+      </p>
+      <div class="wizard-row" id="wzEscapeModes">
+        <button data-wzmode="target" class="mode-btn" type="button">Draw a safe zone</button>
+        <button data-wzmode="start" class="mode-btn" type="button">Place yourself</button>
+        <button id="wzRemoveZoneBtn" type="button">Remove last zone</button>
+        <button id="wzClearTargetBtn" type="button">Clear both</button>
+      </div>
+      <p class="wizard-note">Drag a rectangle for each safe zone. Draw as many as you like — any one of them counts as escaping.</p>
+      <p id="wzReadiness" class="wizard-note"></p>
+      <div class="wizard-row">
+        <label>You have how long? (hours)
+          <input type="number" id="wzDeadline" value="1.0" step="any" min="0.01">
+        </label>
+      </div>
+      <details class="wizard-advanced">
+        <summary>Advanced</summary>
+        <div class="wizard-row">
+          <label>How fast the horde spreads
+            <input type="number" id="wzKappa" value="0.01" step="any" min="0">
+          </label>
+          <label>Zombies beyond the map edge
+            <input type="number" id="wzBoundary" value="0" step="any">
+          </label>
+          <label>Walking speed if no hills (km/h)
+            <input type="number" id="wzFallbackSpeed" value="5" step="any" min="0.1">
+          </label>
+        </div>
+        <p class="wizard-note">
+          Spread rate is how quickly zombies diffuse outward. The edge value is a source —
+          set well above your crowd size it floods the map from outside. The walking speed
+          is only used when you skipped the hills in step 1.
+        </p>
+      </details>
+      <p id="wzStep4Status" class="status-text"></p>
+    </section>
+
+    <!-- Step 5 -->
+    <section class="wizard-card" data-step="5" hidden>
+      <h2><span class="step-badge">5</span> Run it and watch</h2>
+      <p class="wizard-instruction">
+        This solves the escape problem across the whole map, then walks you through it.
+        Press play to watch yourself move while the horde spreads out around you.
+      </p>
+      <p id="wzEstimate" class="wizard-note"></p>
+      <div class="wizard-row">
+        <button id="wzSolveBtn" class="primary" type="button">Find my escape route</button>
+        <button id="wzRestartBtn" class="link-btn" type="button">Start over</button>
+      </div>
+      <p id="wzSolveStatus" class="status-text"></p>
+      <div id="wzPlayback" hidden>
+        <div class="wizard-row">
+          <button id="wzPlayBtn" type="button">&#9654; Play</button>
+          <span id="wzTimeLabel" class="status-text"></span>
+        </div>
+        <input type="range" id="wzScrub" min="0" max="1000" value="0">
+        <div class="wizard-row">
+          <label>Playback speed
+            <select id="wzSpeedSelect">
+              <option value="0.25">0.25&times;</option>
+              <option value="0.5">0.5&times;</option>
+              <option value="1" selected>1&times;</option>
+              <option value="2">2&times;</option>
+              <option value="4">4&times;</option>
+            </select>
+          </label>
+          <label class="wizard-check"><input type="checkbox" id="wzShowZombies" checked> Show the zombies</label>
+          <label class="wizard-check"><input type="checkbox" id="wzShowDanger"> Show the danger map</label>
+        </div>
+      </div>
+    </section>
+
+    <div id="canvasStage" class="canvas-stage" hidden></div>
+
+    <div class="wizard-nav">
+      <button id="wzBackBtn" type="button">&larr; Back</button>
+      <button id="wzNextBtn" class="primary" type="button">Next &rarr;</button>
+    </div>
+  </div>
+
+  <main id="devPanel" hidden>
     <section class="canvas-panel">
       <div class="grid-controls">
         <label>
@@ -111,10 +297,13 @@
         <button id="autoFillBtn" disabled>Auto-fill from Overlay</button>
       </div>
       <p id="autoFillSourceStatus" class="status-text"></p>
-      <div class="canvas-wrap">
-        <img id="overlayImg" alt="">
-        <canvas id="gridCanvas"></canvas>
-        <canvas id="plannerCanvas"></canvas>
+      <!-- .canvas-wrap is re-parented between here and #canvasStage on tab switch -->
+      <div id="devCanvasSlot">
+        <div class="canvas-wrap">
+          <img id="overlayImg" alt="">
+          <canvas id="gridCanvas"></canvas>
+          <canvas id="plannerCanvas"></canvas>
+        </div>
       </div>
     </section>
 
@@ -166,6 +355,7 @@
           <button id="findPathBtn">Find Optimal Path</button>
           <button id="retraceBtn" disabled title="Re-trace from a new start without re-solving">Re-trace from start</button>
           <button id="clearDensityBtn">Clear density</button>
+          <button id="removeLastTargetBtn" title="Remove the most recently drawn target zone">Remove last zone</button>
           <button id="clearTargetBtn">Clear target/start</button>
         </div>
         <div class="planner-toggles">
@@ -253,5 +443,6 @@
 
   <script src="app.js?v=13"></script>
   <script src="planner.js?v=1"></script>
+  <script src="wizard.js?v=1"></script>
 </body>
 </html>

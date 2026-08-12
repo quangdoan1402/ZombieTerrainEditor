@@ -7,6 +7,7 @@ thread; the browser polls /api/jobs/<id>.
 Run:  pip install -r requirements.txt && python app.py
 Then open http://localhost:8000
 """
+import os
 import threading
 import traceback
 
@@ -49,12 +50,27 @@ def index():
 @app.route("/<path:filename>")
 def static_files(filename):
     # Only the editor's own top-level assets; everything else 404s.
-    if filename in ("app.js", "planner.js", "style.css", "index.html"):
+    if filename in ("app.js", "planner.js", "wizard.js", "style.css", "index.html"):
         return send_from_directory(config.EDITOR_DIR, filename)
     return jsonify({"error": "not found"}), 404
 
 
 # ---------- API ----------
+
+def machine_ram_gb():
+    """Physical RAM of the machine that will run the solver.
+
+    The browser can't be trusted for this — navigator.deviceMemory is capped at
+    8 and rounds to powers of two — but the solver runs right here, so report
+    the real number and let the UI size its warnings against it.
+    """
+    try:
+        return round(
+            os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1e9, 1
+        )
+    except (ValueError, OSError, AttributeError):
+        return None
+
 
 @app.route("/api/health")
 def health():
@@ -63,6 +79,7 @@ def health():
             "ok": True,
             "binaryFound": config.SOLVER_BIN.exists(),
             "buildHint": config.BUILD_HINT,
+            "machineRamGB": machine_ram_gb(),
         }
     )
 

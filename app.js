@@ -157,22 +157,63 @@ let lastPaintedIndex = -1;
 let saveTimer = null;
 
 /* ---------- Undo / redo ---------- */
-/* Snapshots cover everything a grid-mutating action can touch (grid, N,
-   terrainTypes) so undoing a terrain deletion can't leave the grid
-   referencing a terrain id that no longer exists in the palette. */
+/* Snapshots cover every user edit: the terrain grid and palette, and (via the
+   hooks below) the planner's density, blobs, safe zones, start point and the
+   results of the last solve. Whole-state restore rather than command inversion
+   -- there is no per-action "undo" logic that can be wrong, and redo is free.
+ *
+ * Cloning rule: copy what is mutated in place (grid, plannerDensity are written
+ * element-wise; blobs/targetRects are pushed and index-assigned so a shallow
+ * copy suffices). Things that are *replaced* wholesale on each solve -- the
+ * path, heatmap and frame sets -- are held by reference; nothing ever mutates
+ * them in place, so sharing them across snapshots is safe.
+ *
+ * pushUndo(scope) names what the action touches. Parts not named reuse the
+ * previous snapshot's copy, which is already immutable. That matters at the
+ * Maximum detail preset: at N=501 a full snapshot is ~1.5 MB (grid 0.5 +
+ * density 1.0), so 30 naive steps would be ~45 MB; with the hint a density
+ * stroke never re-clones the grid and a paint stroke never re-clones density. */
 
 const MAX_UNDO_STEPS = 30;
 let undoStack = [];
 let redoStack = [];
 
-function snapshotState() {
-  return {
+/* Reuse is only sound if a part is provably unchanged since the older copy was
+   made — the previous snapshot was taken *before* the previous action mutated
+   things, so "the caller didn't name this part" is not enough on its own.
+   Each part carries a version, bumped when an action declares it will change
+   it; a copy may be shared only while the versions still match. */
+const stateVersion = { grid: 0, terrainTypes: 0, density: 0 };
+
+function bumpVersions(scope) {
+  for (const part of Object.keys(stateVersion)) {
+    if (!scope || scope === "all" || scope.includes(part)) stateVersion[part]++;
+  }
+  // "planner" edits (blobs, zones, start) don't touch the density grid, but
+  // everything else about them is cloned outright, so no version is needed.
+}
+
+/* scope may name "grid", "density", "terrainTypes", "planner", or "all". */
+function snapshotState(scope, prev) {
+  const unchanged = (part) =>
+    prev && prev.versions && prev.versions[part] === stateVersion[part];
+  const reuse = (part, make) =>
+    unchanged(part) && prev[part] !== undefined ? prev[part] : make();
+
+  const snap = {
     N,
-    grid: grid.slice(),
-    terrainTypes: terrainTypes.map((t) => ({ ...t })),
+    versions: { ...stateVersion },
+    grid: reuse("grid", () => grid.slice()),
+    terrainTypes: reuse("terrainTypes", () => terrainTypes.map((t) => ({ ...t }))),
     nextTerrainId,
     defaultTerrainId,
   };
+  if (typeof plannerSnapshot === "function") {
+    const reusablePlanner =
+      unchanged("density") && prev.planner ? prev.planner : null;
+    snap.planner = plannerSnapshot(reusablePlanner);
+  }
+  return snap;
 }
 
 function restoreSnapshot(snap) {
@@ -190,6 +231,11 @@ function restoreSnapshot(snap) {
   renderPalette();
   renderTerrainTable();
   fullRedraw();
+  // Restore the planner layers directly -- deliberately NOT via
+  // plannerOnGridResized(), which clears the very layers being restored.
+  if (snap.planner && typeof plannerRestore === "function") plannerRestore(snap.planner);
+  if (typeof wzAfterRestore === "function") wzAfterRestore();
+  bumpVersions("all");
   scheduleSave();
 }
 
@@ -198,8 +244,10 @@ function updateUndoRedoButtons() {
   redoBtn.disabled = redoStack.length === 0;
 }
 
-function pushUndo() {
-  undoStack.push(snapshotState());
+function pushUndo(scope) {
+  undoStack.push(snapshotState(scope, undoStack[undoStack.length - 1]));
+  // The caller is about to mutate these, so later snapshots must re-clone them
+  bumpVersions(scope);
   if (undoStack.length > MAX_UNDO_STEPS) undoStack.shift();
   redoStack = [];
   updateUndoRedoButtons();
@@ -235,7 +283,14 @@ redoBtn.addEventListener("click", redo);
 window.addEventListener("keydown", (e) => {
   const active = document.activeElement;
   const tag = active ? active.tagName : "";
-  const isEditable = tag === "INPUT" || tag === "TEXTAREA" || (active && active.isContentEditable);
+  // Only *text-entry* controls should swallow Ctrl+Z so their native undo
+  // works. A range slider or checkbox is an INPUT too, and treating those as
+  // editable left Ctrl+Z dead right after dragging an exposure slider.
+  const TEXT_TYPES = ["text", "number", "search", "email", "url", "password", "tel"];
+  const isEditable =
+    tag === "TEXTAREA" ||
+    (active && active.isContentEditable) ||
+    (tag === "INPUT" && TEXT_TYPES.includes((active.type || "text").toLowerCase()));
   if (isEditable) return; // let native undo work in text fields
 
   const ctrlOrCmd = e.ctrlKey || e.metaKey;
@@ -413,9 +468,13 @@ function createGrid(newN, fillId) {
   N = newN;
   grid = new Uint16Array(N * N).fill(fillId);
   defaultTerrainId = fillId;
+  // Resize the planner's cell-indexed layers BEFORE anything redraws. Shrinking
+  // the grid used to leave a larger density array in place, and the redraw that
+  // sizeCanvas() triggers threw RangeError partway through createGrid — so this
+  // very call never completed and the planner kept stale, wrongly-sized layers.
+  if (typeof plannerOnGridResized === "function") plannerOnGridResized(N);
   sizeCanvas();
   fullRedraw();
-  if (typeof plannerOnGridResized === "function") plannerOnGridResized(N);
 }
 
 function computeAutoDisplaySize(n) {
@@ -505,7 +564,7 @@ canvas.addEventListener("mousedown", (e) => {
     plannerPointerDown(e);
     return;
   }
-  pushUndo();
+  pushUndo("grid");
   isPainting = true;
   lastPaintedIndex = -1;
   paintAt(e.clientX, e.clientY);
@@ -559,6 +618,24 @@ function escapeHtml(s) {
 
 /* ---------- Terrain table ---------- */
 
+/* Settings controls (terrain name, colour, exposure) fire `input` on every
+   keystroke and every slider pixel. Snapshot once when the interaction starts
+   so one rename or one drag is one undo step, not dozens. */
+function armUndoOnInteraction(el, scope) {
+  let armed = false;
+  const arm = () => {
+    if (armed) return;
+    armed = true;
+    pushUndo(scope);
+  };
+  const disarm = () => { armed = false; };
+  el.addEventListener("focus", arm);
+  el.addEventListener("pointerdown", arm);
+  el.addEventListener("blur", disarm);
+  el.addEventListener("pointerup", disarm);
+  el.addEventListener("change", disarm);
+}
+
 function renderTerrainTable() {
   tableBody.innerHTML = "";
   terrainTypes.forEach((t) => {
@@ -568,6 +645,7 @@ function renderTerrainTable() {
     const nameInput = document.createElement("input");
     nameInput.type = "text";
     nameInput.value = t.name;
+    armUndoOnInteraction(nameInput, "terrainTypes");
     nameInput.addEventListener("input", () => {
       t.name = nameInput.value;
       renderPalette();
@@ -579,6 +657,7 @@ function renderTerrainTable() {
     const colorInput = document.createElement("input");
     colorInput.type = "color";
     colorInput.value = t.color;
+    armUndoOnInteraction(colorInput, "terrainTypes");
     colorInput.addEventListener("input", () => {
       t.color = colorInput.value;
       renderPalette();
@@ -595,6 +674,7 @@ function renderTerrainTable() {
     coefInput.max = "1";
     coefInput.title = "Exposure index: 0 = full cover (can't be spotted), 1 = fully visible (no cover)";
     coefInput.value = t.coefficient;
+    armUndoOnInteraction(coefInput, "terrainTypes");
     coefInput.addEventListener("input", () => {
       const v = parseFloat(coefInput.value);
       t.coefficient = Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0;
@@ -626,7 +706,7 @@ function deleteTerrain(id) {
   if (terrainTypes.length <= 1) return;
   const idx = terrainTypes.findIndex((t) => t.id === id);
   if (idx === -1) return;
-  pushUndo();
+  pushUndo("grid,terrainTypes");
   terrainTypes.splice(idx, 1);
   rebuildIdToTerrain();
 
@@ -644,6 +724,7 @@ function deleteTerrain(id) {
 }
 
 document.getElementById("addTerrainBtn").addEventListener("click", () => {
+  pushUndo("terrainTypes");
   const id = nextTerrainId++;
   const color = hslToHex(randomPastel());
   terrainTypes.push({ id, name: "New Terrain", color, coefficient: 1.0 });
@@ -667,13 +748,13 @@ document.getElementById("resizeBtn").addEventListener("click", () => {
     );
     if (!ok) return;
   }
-  pushUndo();
+  pushUndo("all");
   createGrid(requested, terrainTypes[0].id);
   scheduleSave();
 });
 
 document.getElementById("fillAllBtn").addEventListener("click", () => {
-  pushUndo();
+  pushUndo("grid");
   grid.fill(selectedTerrainId);
   fullRedraw();
   scheduleSave();
@@ -1464,7 +1545,7 @@ autoFillBtn.addEventListener("click", () => {
     );
     if (!ok) return;
   }
-  pushUndo();
+  pushUndo("grid");
 
   let classified;
   try {
