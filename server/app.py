@@ -23,6 +23,22 @@ jobs = {}
 jobs_lock = threading.Lock()
 
 
+@app.after_request
+def allow_cross_origin(response):
+    """Permit the editor to call the API when it is served from elsewhere.
+
+    Opening index.html through `npx serve`, Live Server or a file:// URL puts
+    the page on a different origin than this server, so same-origin /api/*
+    would hit the static server instead. planner.js falls back to this port;
+    these headers let the browser accept the answer. This binds to 127.0.0.1
+    only, so the exposure is limited to the local machine.
+    """
+    response.headers["Access-Control-Allow-Origin"] = "*"
+    response.headers["Access-Control-Allow-Headers"] = "Content-Type"
+    response.headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS"
+    return response
+
+
 # ---------- static editor files ----------
 
 @app.route("/")
@@ -109,6 +125,8 @@ def run_job(job_id, payload):
                 "dtHours": meta["dtSolver"],
                 "storedSlices": len(meta["storedIndices"]),
                 "maxSpeedKmh": meta["maxSpeed"],
+                "largeNumber": meta.get("largeNumber"),
+                "hasFrames": bool(meta.get("hasCost")),
                 "solveSeconds": meta["solveSeconds"],
             },
             "path": None,
@@ -116,7 +134,11 @@ def run_job(job_id, payload):
         }
         start = payload.get("start")
         if start is not None:
-            result["path"] = tracer.trace_path(job_dir, start["x"], start["y"])
+            problem = tracer.check_start(job_dir, start["x"], start["y"])
+            if problem:
+                result["startWarning"] = problem
+            else:
+                result["path"] = tracer.trace_path(job_dir, start["x"], start["y"])
         if payload.get("options", {}).get("heatmap", True):
             result["heatmap"] = tracer.build_heatmap(job_dir)
 
@@ -177,10 +199,41 @@ def api_trace():
     except (KeyError, TypeError, ValueError):
         return jsonify({"error": "invalid start point"}), 400
     try:
+        problem = tracer.check_start(job_dir, x, y)
+        if problem:
+            return jsonify({"error": problem}), 422
         return jsonify({"path": tracer.trace_path(job_dir, x, y)})
     except Exception as e:
         traceback.print_exc()
         return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/frames/<job_id>")
+def api_frames(job_id):
+    """Downsampled time frames for the playback overlay.
+
+    ?field=cost  (default) zombie density; ?field=value the value function.
+    Fetched lazily the first time the user needs them, so the solve response
+    itself stays small.
+    """
+    field = request.args.get("field", "cost")
+    if field not in ("cost", "value"):
+        return jsonify({"error": "field must be 'cost' or 'value'"}), 400
+    job_dir = solver.find_job_dir(job_id)
+    if job_dir is None:
+        return jsonify(
+            {"error": "job outputs no longer available — run a new solve"}
+        ), 404
+    try:
+        frames = tracer.build_frames(job_dir, field=field)
+    except Exception as e:
+        traceback.print_exc()
+        return jsonify({"error": str(e)}), 500
+    if frames is None:
+        return jsonify(
+            {"error": f"this solve did not store {field} frames — run a new solve"}
+        ), 404
+    return jsonify(frames)
 
 
 if __name__ == "__main__":

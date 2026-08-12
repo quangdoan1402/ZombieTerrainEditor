@@ -153,12 +153,19 @@ int main(int argc, char* argv[]) {
                               timeMax, n, physMin, physMax);
   hjb.solve();
   auto value = hjb.returnValueArray();
+  const double largeNumber = hjb.getLargeNumber();
+  const double maxRunningCost =
+      *std::max_element(cost->data(), cost->data() + cost->num_elements());
   std::cout << "PROGRESS hjb_done" << std::endl;
 
-  // Stored slice indices: 0, stride, 2*stride, ..., always including nt-1
+  // Stored slice indices: 0, 1, stride, 2*stride, ..., always including nt-1.
+  // Index 1 is always included so consumers can compare two *consecutive*
+  // slices (the settled/rate test needs a true dt gap, not a strided one).
   const int stride = std::max(1, (nt + maxStoredSlices - 1) / maxStoredSlices);
   std::vector<int> storedIndices;
-  for (int k = 0; k < nt; k += stride) storedIndices.push_back(k);
+  storedIndices.push_back(0);
+  if (nt > 1 && stride != 1) storedIndices.push_back(1);
+  for (int k = stride; k < nt; k += stride) storedIndices.push_back(k);
   if (storedIndices.back() != nt - 1) storedIndices.push_back(nt - 1);
 
   if (!writeStrided(outDir + "/value.bin", *value, storedIndices, n)) return 1;
@@ -181,6 +188,8 @@ int main(int argc, char* argv[]) {
          << "  \"timeMax\": " << timeMax << ",\n"
          << "  \"kappa\": " << kappa << ",\n"
          << "  \"maxSpeed\": " << maxSpeed << ",\n"
+         << "  \"largeNumber\": " << largeNumber << ",\n"
+         << "  \"maxRunningCost\": " << maxRunningCost << ",\n"
          << "  \"hasCost\": " << (writeCost ? "true" : "false") << ",\n";
     meta << "  \"storedIndices\": [";
     for (size_t m = 0; m < storedIndices.size(); m++) {

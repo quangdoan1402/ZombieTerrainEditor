@@ -155,8 +155,8 @@
           <label title="Diffusion coefficient of the zombie density (km^2/h)">Kappa
             <input type="number" id="plannerKappaInput" value="0.01" step="any" min="0">
           </label>
-          <label title="Density value held at the domain edge">Boundary value
-            <input type="number" id="plannerBoundaryInput" value="200" step="any">
+          <label title="Zombie density held fixed at the map edge. This is a source: a value well above your blob amplitude floods the domain from the outside. Use 0 for &quot;no zombies beyond the map&quot;.">Boundary value
+            <input type="number" id="plannerBoundaryInput" value="0" step="any">
           </label>
           <label title="Used when no elevation-derived walking speed is available">Fallback speed (km/h)
             <input type="number" id="plannerSpeedInput" value="5" step="any" min="0.1">
@@ -175,6 +175,30 @@
           <label><input type="checkbox" id="showHeatmapChk"> Value heatmap</label>
         </div>
         <p id="plannerStatus" class="status-text"></p>
+
+        <div class="planner-playback" id="plannerPlayback" hidden>
+          <h3>Watch the survivor</h3>
+          <div class="playback-row">
+            <button id="playPauseBtn" title="Play / pause the walk">&#9654; Play</button>
+            <label title="Animate the diffusing zombie density underneath the survivor">
+              <input type="checkbox" id="showZombiesChk" checked> Zombie density
+            </label>
+          </div>
+          <input type="range" id="animScrub" min="0" max="1000" value="0" title="Scrub through time">
+          <div class="playback-row">
+            <label title="Playback speed multiplier">
+              Speed
+              <select id="animSpeedSelect">
+                <option value="0.25">0.25&times;</option>
+                <option value="0.5">0.5&times;</option>
+                <option value="1" selected>1&times;</option>
+                <option value="2">2&times;</option>
+                <option value="4">4&times;</option>
+              </select>
+            </label>
+            <span id="animTimeLabel" class="status-text"></span>
+          </div>
+        </div>
       </div>
 
       <h2>Terrain Table</h2>

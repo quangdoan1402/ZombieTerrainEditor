@@ -211,10 +211,18 @@ void CTimeDependentHJBSolver::initialize(){
     const int nx = fNx;
     const int ny = fNx;
     const int nt = fNt;
+    /* Dynamic stand-in for +infinity: no trajectory can accumulate more than
+       max(runningCost) * the time span, so this is above every achievable
+       value while staying as small as possible. Keeping it small matters --
+       the width of the numerical transition layer, where computed values are
+       a convex combination of the true value and this constant, scales with
+       log(fLargeNumber). */
+    fLargeNumber = *std::max_element(fRunningCost->data(), fRunningCost->data() + fRunningCost->num_elements())
+    *(fMaxTime - fMinTime);
     for (int i = 0; i < nx; i++) {
         for (int j = 0; j < ny; j++) {
             if (!getTargetSet(i, j)){
-                setPrimary(LARGE_NUMBER, i, j, nt - 1);
+                setPrimary(fLargeNumber, i, j, nt - 1);
             } else{
                 setPrimary(0, i, j, nt - 1);
             }

@@ -100,12 +100,20 @@ class CTimeDependentHJBSolver
        Slice 0 is the fully-solved start-time slice since solve() runs backward. */
     std::shared_ptr<memory::array3D_t<double>> returnValueArray() const { return fPrimary; }
 
+    /* Local addition: the dynamic stand-in for +infinity chosen in initialize().
+       Downstream consumers must scale any magnitude-based "unreachable" test off
+       this per-run value rather than a hard-coded threshold. */
+    double getLargeNumber() const { return fLargeNumber; }
+
      void writeToFile(const std::string aFilename);
 
   private:
     // Grid size and distance between two adjacent point
     double fH;
     int fNx;
+
+    // Dynamic terminal-condition stand-in for +infinity (set in initialize())
+    double fLargeNumber = 0.0;
     
     // Timestep size and number of timesteps
     double fDeltaT;

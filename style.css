@@ -570,3 +570,43 @@ td input[type="color"] {
 .status-error {
   color: #ff8a80;
 }
+
+/* ---------- Path Planner: playback ---------- */
+
+.planner-playback {
+  border-top: 1px solid #2f333a;
+  padding-top: 0.6rem;
+  margin-top: 0.2rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.planner-playback h3 {
+  margin: 0;
+  font-size: 0.9rem;
+  color: #cdd3dc;
+}
+
+.playback-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  font-size: 0.8rem;
+}
+
+.playback-row label {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+
+#animScrub {
+  width: 100%;
+}
+
+#animTimeLabel {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
