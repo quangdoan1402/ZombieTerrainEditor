@@ -95,6 +95,14 @@ const DEFAULT_TERRAINS = [
 // "Buildings" rather than leave a terrain type that reliably mislabels a
 // road decoration as houses.
 
+// Bump whenever a DEFAULT_TERRAINS `color` or `matchColor` above changes. The
+// whole palette is autosaved to localStorage and restored verbatim on load, so
+// without this a browser that has ever run an older build keeps that build's
+// colors forever: retuning a swatch or a matchColor here would silently have no
+// effect for anyone but a first-time visitor, and auto-fill would classify
+// against colors that are no longer in the source. See migrateDefaultPalette.
+const PALETTE_VERSION = 2;
+
 let terrainTypes = [];
 let nextTerrainId = 0;
 let idToTerrain = new Map();
@@ -429,6 +437,7 @@ function scheduleSave() {
 
 function saveToStorage() {
   const payload = {
+    paletteVersion: PALETTE_VERSION,
     terrainTypes,
     nextTerrainId,
     N,
@@ -484,8 +493,12 @@ function computeAutoDisplaySize(n) {
 function sizeCanvas() {
   canvas.width = N;
   canvas.height = N;
-  canvas.style.width = displaySizePx + "px";
-  canvas.style.height = displaySizePx + "px";
+  // The requested size goes on the wrap, not the canvas: the canvas fills the
+  // wrap at 100% and the wrap is capped at max-width: 100%, so a screen
+  // narrower than displaySizePx scales the whole map down instead of clipping
+  // it. canvas.parentElement rather than a cached node because the wizard
+  // re-parents the wrap between the two tabs.
+  canvas.parentElement.style.width = displaySizePx + "px";
   if (typeof plannerOnCanvasResized === "function") plannerOnCanvasResized();
 }
 
@@ -556,7 +569,34 @@ function paintAt(clientX, clientY) {
   }
 }
 
-canvas.addEventListener("mousedown", (e) => {
+/* Pointer Events rather than mouse events, so one set of handlers serves mouse,
+   touch and pen. Mouse-only listeners made every drag interaction -- painting,
+   density strokes, safe-zone drags, the step-1 map recentre -- dead on a phone:
+   a touch tap synthesises a click, but a touch drag is claimed by the browser
+   for scrolling and never produces a mousemove. (`touch-action: none` on
+   .canvas-wrap is the other half of that fix.)
+
+   Only the first pointer down is tracked, so the second finger of a pinch
+   doesn't paint a stray stroke. */
+let activePointerId = null;
+
+canvas.addEventListener("pointerdown", (e) => {
+  if (activePointerId !== null) return; // a second finger; ignore it
+  activePointerId = e.pointerId;
+  // Keep receiving moves even when the finger slides off the canvas, which
+  // replaces what the window-level mouseup and mouseleave used to cover.
+  try {
+    canvas.setPointerCapture(e.pointerId);
+  } catch (err) {
+    /* capture is best-effort; the handlers still work without it */
+  }
+
+  // Step 1 of the guided tab shows the real map and drags to recentre, so it
+  // claims the pointer before painting or any planner mode can.
+  if (typeof wzHandlesPointer === "function" && wzHandlesPointer()) {
+    wzPointerDown(e);
+    return;
+  }
   // Planner modes (blob/density/target/start) take over the canvas; terrain
   // painting only runs in the default mode. Guarded so app.js still works
   // standalone without planner.js.
@@ -570,7 +610,14 @@ canvas.addEventListener("mousedown", (e) => {
   paintAt(e.clientX, e.clientY);
 });
 
-canvas.addEventListener("mousemove", (e) => {
+canvas.addEventListener("pointermove", (e) => {
+  // Hover still moves the mouse cursor with no button held; the individual
+  // handlers already no-op unless a drag is in progress.
+  if (activePointerId !== null && e.pointerId !== activePointerId) return;
+  if (typeof wzHandlesPointer === "function" && wzHandlesPointer()) {
+    wzPointerMove(e);
+    return;
+  }
   if (typeof plannerHandlesPointer === "function" && plannerHandlesPointer()) {
     plannerPointerMove(e);
     return;
@@ -579,16 +626,21 @@ canvas.addEventListener("mousemove", (e) => {
   paintAt(e.clientX, e.clientY);
 });
 
-window.addEventListener("mouseup", () => {
+/* pointercancel matters on iOS: the system can take the gesture over mid-stroke
+   (an edge swipe, an incoming call) and no pointerup ever arrives. Without this
+   isPainting would latch on and the next tap would paint a line across the map. */
+function endCanvasPointer(e) {
+  if (e && activePointerId !== null && e.pointerId !== activePointerId) return;
+  activePointerId = null;
+  lastPaintedIndex = -1;
   if (isPainting) {
     isPainting = false;
     scheduleSave();
   }
-});
+}
 
-canvas.addEventListener("mouseleave", () => {
-  lastPaintedIndex = -1;
-});
+window.addEventListener("pointerup", endCanvasPointer);
+window.addEventListener("pointercancel", endCanvasPointer);
 
 /* ---------- Palette ---------- */
 
@@ -1338,6 +1390,44 @@ previewElevationSpeedBtn.addEventListener("click", () => {
   });
 });
 
+/* Look a place up through a proxy of ours, never straight from the page.
+ *
+ * Calling Nominatim directly is fragile: Safari's tracking prevention and
+ * content blockers can refuse the cross-origin request outright (which is what
+ * once made the search appear to hang forever), and a browser cannot send the
+ * identifying User-Agent that Nominatim's usage policy asks for.
+ *
+ * Order matters. Same origin comes first because that is precisely what Safari
+ * does not block -- deployed, that is the Vercel function in api/geocode.py;
+ * locally it is server/app.py serving the page. The solver backend is tried
+ * next, which covers the editor being opened on a different port during
+ * development. The direct call stays last as a bare fallback, knowing it is the
+ * one Safari may refuse. */
+async function geocodePlace(q) {
+  const solverBase = typeof plannerApiBase === "string" ? plannerApiBase : "";
+  const sources = ["", solverBase].filter((b, i, all) => all.indexOf(b) === i);
+
+  let lastError = null;
+  for (const base of sources) {
+    try {
+      const res = await fetch(`${base}/api/geocode?q=${encodeURIComponent(q)}`);
+      if (!res.ok) throw new Error(`proxy returned ${res.status}`);
+      const data = await res.json();
+      if (Array.isArray(data)) return data;
+      throw new Error(data.error || "unexpected response");
+    } catch (e) {
+      lastError = e;
+    }
+  }
+
+  const url = `https://nominatim.openstreetmap.org/search?format=json&limit=5&q=${encodeURIComponent(q)}`;
+  const res = await fetch(url).catch((e) => {
+    throw new Error(`${lastError ? lastError.message + "; " : ""}direct lookup failed: ${e.message}`);
+  });
+  if (!res.ok) throw new Error(`Nominatim returned ${res.status}`);
+  return res.json();
+}
+
 geocodeSearchBtn.addEventListener("click", async () => {
   const q = placeQueryInput.value.trim();
   if (!q) return;
@@ -1345,10 +1435,7 @@ geocodeSearchBtn.addEventListener("click", async () => {
   geocodeSearchBtn.disabled = true;
   geocodeResults.innerHTML = "";
   try {
-    const url = `https://nominatim.openstreetmap.org/search?format=json&limit=5&q=${encodeURIComponent(q)}`;
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(`Nominatim returned ${res.status}`);
-    const results = await res.json();
+    const results = await geocodePlace(q);
     if (results.length === 0) {
       geocodeStatus.textContent = "No results found.";
       return;
@@ -1634,9 +1721,45 @@ previewBtn.addEventListener("click", () => {
 
 /* ---------- Init ---------- */
 
+/* Re-apply the source's colors to the built-in terrains in a saved palette.
+ *
+ * Only the terrains that still carry a default's name are touched, and only
+ * their two color fields: coefficients, ids, renamed terrains and any types the
+ * user added themselves are left exactly as saved. Runs once per palette
+ * version bump, so a swatch the user deliberately recolored afterwards sticks.
+ * Returns the names it changed, for the status line. */
+function migrateDefaultPalette(list) {
+  const byName = new Map(
+    DEFAULT_TERRAINS.map((t) => [t.name.trim().toLowerCase(), t])
+  );
+  const changed = [];
+  for (const t of list) {
+    const def = byName.get((t.name || "").trim().toLowerCase());
+    if (!def) continue;
+    if (t.color !== def.color || t.matchColor !== def.matchColor) {
+      changed.push(t.name);
+    }
+    t.color = def.color;
+    if (def.matchColor) t.matchColor = def.matchColor;
+    else delete t.matchColor;
+  }
+  return changed;
+}
+
 function initState(saved) {
+  let migrated = false;
   if (saved && Array.isArray(saved.terrainTypes) && saved.terrainTypes.length > 0) {
     terrainTypes = saved.terrainTypes;
+    if (saved.paletteVersion !== PALETTE_VERSION) {
+      migrated = true;
+      const changed = migrateDefaultPalette(terrainTypes);
+      if (changed.length) {
+        console.info(
+          "Restored the default colors for: " + changed.join(", ") +
+            ". Re-run auto-fill to reclassify with them."
+        );
+      }
+    }
     nextTerrainId = saved.nextTerrainId || Math.max(...terrainTypes.map((t) => t.id)) + 1;
     rebuildIdToTerrain();
 
@@ -1672,6 +1795,11 @@ function initState(saved) {
   // On first page load planner.js isn't parsed yet (it loads after app.js and
   // initializes itself); this guarded call covers runtime re-inits (Reset).
   if (typeof plannerInit === "function") plannerInit(saved ? saved.planner : null);
+  // Stamp the palette version straight away, or the migration re-runs on every
+  // load and keeps overwriting a swatch the user recolored on purpose. Deferred
+  // to here (rather than run inline) so the save captures the planner layers
+  // that plannerInit just restored instead of blanking them.
+  if (migrated) scheduleSave();
 }
 
 initState(loadFromStorage());

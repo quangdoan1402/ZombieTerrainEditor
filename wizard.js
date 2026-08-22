@@ -44,8 +44,10 @@ function wzSetTab(tab) {
   if (guided) {
     canvasStage.appendChild(canvasWrap);
     wzApplyStepVisibility();
+    wzShowRealMap(wzStep === 1);
   } else {
     devCanvasSlot.appendChild(canvasWrap);
+    wzShowRealMap(false);   // the Developer tab always paints on the canvas
   }
   if (typeof fullRedraw === "function") fullRedraw();
   if (typeof plannerRedraw === "function") plannerRedraw();
@@ -94,6 +96,7 @@ document.querySelectorAll("#wizardDots li").forEach((li) => {
 /* Per-step setup: put the canvas in the right interaction mode and refresh
    anything that reflects state the user may have changed elsewhere. */
 function wzOnEnterStep() {
+  wzShowRealMap(wzStep === 1);
   if (wzStep === 2) {
     plannerSetMode("terrain");
     wzRenderTerrainList();
@@ -116,6 +119,72 @@ function wzMapLoaded() {
   return !!(overlayImg.src && overlayImg.style.display !== "none");
 }
 
+/* On step 1 the point is to see the real place, so the terrain canvas (which
+   sits above #overlayImg) is made transparent and the OpenStreetMap composite
+   shows through. Painting resumes from step 2, where the canvas comes back. */
+function wzShowRealMap(show) {
+  // Only hide the terrain layer when there is actually a map behind it —
+  // otherwise step 1 before a fetch would show an empty void.
+  const real = show && wzMapLoaded();
+  canvas.style.opacity = real ? "0" : paintOpacityRange.value / 100;
+  canvas.style.cursor = real ? "grab" : "crosshair";
+  $("wzPanHint").hidden = !real;
+}
+
+/* ---------- Drag to recentre ---------- */
+/* Dragging pans the view; on release the centre is converted back to lat/lon
+   and the place is reloaded around the new point. */
+
+let wzPanFrom = null; // {x, y} client coords at mousedown
+let wzPanBy = { dx: 0, dy: 0 };
+
+function wzHandlesPointer() {
+  return wzTab === "guided" && wzStep === 1 && wzMapLoaded();
+}
+
+function wzPointerDown(e) {
+  wzPanFrom = { x: e.clientX, y: e.clientY };
+  wzPanBy = { dx: 0, dy: 0 };
+  canvas.style.cursor = "grabbing";
+}
+
+function wzPointerMove(e) {
+  if (!wzPanFrom) return;
+  wzPanBy = { dx: e.clientX - wzPanFrom.x, dy: e.clientY - wzPanFrom.y };
+  // Live feedback only — the real move happens on release
+  overlayImg.style.transform = `translate(${wzPanBy.dx}px, ${wzPanBy.dy}px)`;
+}
+
+window.addEventListener("pointerup", wzEndPan);
+window.addEventListener("pointercancel", wzEndPan);
+
+function wzEndPan() {
+  if (!wzPanFrom) return;
+  const { dx, dy } = wzPanBy;
+  wzPanFrom = null;
+  overlayImg.style.transform = "";
+  canvas.style.cursor = "grab";
+  if (Math.abs(dx) < 4 && Math.abs(dy) < 4) return; // a click, not a drag
+
+  const parsed = parseLatLon(latLonInput.value);
+  if (!parsed) return;
+  const areaM = wzAreaMeters();
+  const rect = canvas.getBoundingClientRect();
+  const metersPerPx = areaM / (rect.width || 1);
+
+  // Dragging the map right reveals what lies to the west, so the centre moves
+  // west (lon decreases); dragging down reveals the north, so lat increases.
+  const dLatM = dy * metersPerPx;
+  const dLonM = -dx * metersPerPx;
+  const lat = parsed.lat + dLatM / 111320;
+  const lon =
+    parsed.lon + dLonM / (111320 * Math.cos((parsed.lat * Math.PI) / 180));
+
+  latLonInput.value = `${lat.toFixed(6)}, ${lon.toFixed(6)}`;
+  $("wzStep1Status").textContent = "Recentring…";
+  wzLoadPlace();
+}
+
 $("wzSearchBtn").addEventListener("click", () => {
   placeQueryInput.value = $("wzPlaceInput").value;
   geocodeSearchBtn.click();
@@ -127,39 +196,88 @@ $("wzPlaceInput").addEventListener("keydown", (e) => {
 
 /* Mirror the Developer tab's result list into the card, so picking a result
    sets latLonInput exactly the way the original flow does. */
+let wzGeoObserver = null;
+let wzGeoBtnObserver = null;
+let wzGeoTimeout = null;
+
 function wzWatchGeocodeResults() {
   const out = $("wzGeoResults");
   out.textContent = "Searching…";
-  let tries = 0;
-  const timer = setInterval(() => {
+  $("wzSearchBtn").disabled = true;
+
+  // Watch for the list to fill rather than polling for it. But results only
+  // appear on success -- a failed or blocked request never touches the list, so
+  // the *completion* signal is the real handler re-enabling its own button in
+  // its `finally`. Watching only the list is what left this stuck on
+  // "Searching…" when a lookup failed.
+  if (wzGeoObserver) wzGeoObserver.disconnect();
+  if (wzGeoBtnObserver) wzGeoBtnObserver.disconnect();
+  clearTimeout(wzGeoTimeout);
+
+  const finish = (ok) => {
+    if (wzGeoObserver) { wzGeoObserver.disconnect(); wzGeoObserver = null; }
+    if (wzGeoBtnObserver) { wzGeoBtnObserver.disconnect(); wzGeoBtnObserver = null; }
+    clearTimeout(wzGeoTimeout);
+    $("wzSearchBtn").disabled = false;
+    if (ok) return;
+    // Never echo the in-flight "Searching..." back as the final answer — that
+    // is exactly how a failure used to masquerade as a search that never ends.
+    const msg = (geocodeStatus.textContent || "").trim();
+    out.textContent =
+      msg && !/^searching/i.test(msg)
+        ? msg
+        : "Couldn't reach the place-search service. Check your connection, " +
+          "or type coordinates straight into the Developer tab.";
+  };
+
+  const render = () => {
     const items = geocodeResults.querySelectorAll(".geocode-result");
-    if (items.length) {
-      clearInterval(timer);
-      out.innerHTML = "";
-      items.forEach((src) => {
-        const item = document.createElement("div");
-        item.className = "geocode-result";
-        item.textContent = src.textContent;
-        item.addEventListener("click", () => {
-          src.click(); // sets latLonInput through the original handler
-          out.querySelectorAll(".geocode-result").forEach((n) => n.classList.remove("chosen"));
-          item.classList.add("chosen");
-          $("wzStep1Status").textContent = "Selected: " + src.textContent;
-        });
-        out.appendChild(item);
+    if (!items.length) return false;
+    out.innerHTML = "";
+    items.forEach((src) => {
+      const item = document.createElement("div");
+      item.className = "geocode-result";
+      item.textContent = src.textContent;
+      item.addEventListener("click", () => {
+        src.click(); // sets latLonInput through the original handler
+        out.querySelectorAll(".geocode-result").forEach((n) => n.classList.remove("chosen"));
+        item.classList.add("chosen");
+        $("wzStep1Status").textContent = "Selected: " + src.textContent;
       });
-    } else if (++tries > 40) {
-      clearInterval(timer);
-      out.textContent = geocodeStatus.textContent || "No results.";
-    }
-  }, 150);
+      out.appendChild(item);
+    });
+    finish(true);
+    return true;
+  };
+
+  if (render()) return;                       // already there (cached response)
+
+  wzGeoObserver = new MutationObserver(render);
+  wzGeoObserver.observe(geocodeResults, { childList: true });
+
+  // The lookup is over when the real Search button comes back — whether it
+  // succeeded, found nothing, or threw.
+  wzGeoBtnObserver = new MutationObserver(() => {
+    if (!geocodeSearchBtn.disabled && !render()) finish(false);
+  });
+  wzGeoBtnObserver.observe(geocodeSearchBtn, {
+    attributes: true,
+    attributeFilter: ["disabled"],
+  });
+
+  // Backstop only, in case the handler dies without re-enabling its button
+  wzGeoTimeout = setTimeout(() => finish(false), 30000);
 }
 
 $("wzQualitySelect").addEventListener("change", () => {
   wzApplyQuality();
   wzUpdateEstimate();
 });
-$("wzAreaSelect").addEventListener("change", wzUpdateEstimate);
+$("wzAreaSelect").addEventListener("change", () => {
+  wzUpdateEstimate();
+  // Re-fetch at the new size so what's on screen always matches the selection
+  if (wzMapLoaded() && latLonInput.value.trim()) wzLoadPlace();
+});
 
 /* Resolution presets. Applying one resizes the grid, which clears the painted
    map and the planner layers -- so this lives in step 1, before any work. */
@@ -184,16 +302,25 @@ function wzApplyQuality() {
   $("wzQualitySelect").value = String(N);
 }
 
-$("wzLoadMapBtn").addEventListener("click", async () => {
+function wzAreaMeters() {
+  return parseFloat($("wzAreaSelect").value) || 500;
+}
+
+/* Shared by the Load button and by dropping a drag: fetch the basemap, then
+   chain the elevation + walking-speed steps the user shouldn't have to know
+   about separately. */
+async function wzLoadPlace() {
   const btn = $("wzLoadMapBtn");
-  areaMetersInput.value = $("wzAreaSelect").value;
+  areaMetersInput.value = wzAreaMeters();
   if (!latLonInput.value.trim()) {
     $("wzStep1Status").textContent = "Search for a place first, then pick one of the results.";
     return;
   }
   wzSkippedLocation = false;
   btn.disabled = true;
-  $("wzStep1Status").textContent = "Loading the map…";
+  if (!$("wzStep1Status").textContent.startsWith("Recentring")) {
+    $("wzStep1Status").textContent = "Loading the map…";
+  }
   fetchMapBtn.click();
   await wzUntil(() => !fetchMapBtn.disabled, 60000);
   $("wzStep1Status").textContent = geocodeStatus.textContent;
@@ -205,7 +332,8 @@ $("wzLoadMapBtn").addEventListener("click", async () => {
     if (!computeSpeedBtn.disabled) {
       computeSpeedBtn.click();   // chained: two presses the user shouldn't need to know about
       $("wzStep1Status").textContent =
-        "Map and hills loaded — your running speed now follows the slope. Next, mark the terrain.";
+        "Map and hills loaded — your running speed now follows the slope. " +
+        "Drag the map to recentre, or go on to mark the terrain.";
     } else {
       $("wzStep1Status").textContent =
         "Map loaded, but the elevation fetch failed: " + elevationStatus.textContent;
@@ -213,8 +341,11 @@ $("wzLoadMapBtn").addEventListener("click", async () => {
   }
   btn.disabled = false;
   wzApplyStepVisibility();
+  wzShowRealMap(wzStep === 1);
   wzUpdateEstimate();
-});
+}
+
+$("wzLoadMapBtn").addEventListener("click", wzLoadPlace);
 
 $("wzSkipLocationBtn").addEventListener("click", () => {
   wzSkippedLocation = true;
@@ -360,8 +491,8 @@ function wzUpdateReadiness() {
     `Safe zones: ${zoneText} &nbsp;·&nbsp; ` +
     `Your position: ${start ? "<b>set ✓</b>" : "not placed yet"}`;
 }
-// The canvas is what actually sets these, so refresh on mouse-up anywhere.
-window.addEventListener("mouseup", () => {
+// The canvas is what actually sets these, so refresh when any drag ends.
+window.addEventListener("pointerup", () => {
   if (wzTab === "guided" && wzStep === 4) wzUpdateReadiness();
 });
 
@@ -392,7 +523,7 @@ fetch((typeof plannerApiBase === "string" ? plannerApiBase : "") + "/api/health"
 /* Mirrors the solver's own sizing: dt = h/(sqrt(2)*fmax), nt = T/dt, and two
    full nt x N x N double arrays held in RAM. */
 function wzEstimateCost(n) {
-  const L = (parseFloat($("wzAreaSelect").value) || 500) / 1000;
+  const L = wzAreaMeters() / 1000;
   const T = parseFloat($("wzDeadline").value) || 1;
   const speed = wzMaxSpeedKmh();
   const h = L / (n - 1);

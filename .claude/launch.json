@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "planner",
+      "runtimeExecutable": "/Users/doan2/Documents/GitHub/ZombieTerrainEditor/server/venv/bin/python",
+      "runtimeArgs": ["/Users/doan2/Documents/GitHub/ZombieTerrainEditor/server/app.py"],
+      "port": 8000
+    }
+  ]
+}

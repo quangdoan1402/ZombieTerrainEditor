@@ -1,0 +1,12 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "headers": [
+    {
+      "//": "Always revalidate. The filenames never change -- cache busting is done with a ?v= query in index.html -- so a long max-age here would serve stale JS to anyone who loaded the site before a deploy, which is a bug this project has already hit twice. Vercel's CDN still serves these fast; only the freshness check crosses the network.",
+      "source": "/(.*)",
+      "headers": [
+        { "key": "Cache-Control", "value": "public, max-age=0, must-revalidate" }
+      ]
+    }
+  ]
+}

@@ -299,14 +299,28 @@ button.danger:hover {
   background: var(--rust-fill);
 }
 
+/* The wrap, not the canvas, carries the fixed size: sizeCanvas() sets its
+   width to displaySizePx and the canvases inside fill it. That way a narrow
+   screen shrinks the whole map instead of clipping it behind a scrollbar --
+   the canvases used to stay 700px wide inside a 327px box on a phone, showing
+   under half the map. Every client->cell conversion goes through
+   getBoundingClientRect(), so scaling needs no changes to the coordinate math.
+
+   touch-action: none stops the browser claiming touch drags for scrolling;
+   without it a finger drag never reaches the paint/zone/recentre handlers.
+   Page-level pinch-zoom is unaffected outside the canvas. */
 .canvas-wrap {
   position: relative;
   border: 1px solid var(--border);
-  display: inline-block;
+  display: block;
   line-height: 0;
   background: var(--surface-sunken);
+  /* width is set inline by sizeCanvas() to displaySizePx; max-width caps it to
+     whatever the screen actually has. aspect-ratio keeps the box square as it
+     shrinks, since the canvases inside are sized in percentages. */
   max-width: 100%;
-  overflow: auto;
+  aspect-ratio: 1;
+  touch-action: none;
 }
 
 #overlayImg {
@@ -325,6 +339,8 @@ button.danger:hover {
   position: relative;
   z-index: 1;
   display: block;
+  width: 100%;
+  height: 100%;
   cursor: crosshair;
   image-rendering: pixelated;
 }
@@ -563,6 +579,10 @@ td input[type="color"] {
   position: absolute;
   top: 0;
   left: 0;
+  /* Fills the wrap like #overlayImg. Its bitmap stays at displaySizePx so the
+     overlay keeps drawing at full resolution; only the CSS box scales. */
+  width: 100%;
+  height: 100%;
   z-index: 2;
   pointer-events: none;
 }
@@ -935,3 +955,76 @@ button.primary:hover { background: var(--accent-fill-hi); }
 }
 
 #wzScrub { width: 100%; margin-bottom: 0.6rem; }
+
+/* ---------- Phone layout ----------
+   Scoped to the Guided tab, which is the flow that makes sense on a phone; the
+   Developer tab stays a desktop control panel. The base layout already reflows
+   at 375px without horizontal overflow, so this is sizing and touch-target
+   polish rather than a restructure. */
+@media (max-width: 480px) {
+  body {
+    padding: 0 0.75rem 1.5rem;   /* reclaim 1.5rem of width on each side */
+  }
+
+  /* The night band is full-bleed via negative side margins that have to match
+     body's padding exactly, or it overhangs the viewport and the page scrolls
+     sideways. Keep the two in step. */
+  header {
+    margin: 0 -0.75rem;
+    padding: 1rem 0.75rem 0;
+  }
+
+  .wizard-card {
+    padding: 1rem 0.9rem;
+  }
+
+  /* Anything below 16px makes iOS zoom the page when the field takes focus,
+     and it does not zoom back out afterwards. */
+  input[type="text"],
+  input[type="search"],
+  input[type="number"],
+  select,
+  textarea {
+    font-size: 16px;
+  }
+
+  /* 9rem + 5rem + 1.1rem of fixed columns left the exposure slider about 5rem
+     on a phone. Two rows instead: swatch and name, then slider and value. */
+  .wz-terrain {
+    grid-template-columns: 1.1rem 1fr auto;
+    gap: 0.35rem 0.6rem;
+  }
+  .wz-terrain-name {
+    grid-column: 2 / 4;
+  }
+  .wz-terrain input[type="range"] {
+    grid-column: 1 / 3;
+    width: 100%;
+  }
+
+  /* Comfortable touch targets (WCAG 2.5.5 asks for 44px). */
+  .mode-btn,
+  .wizard-nav button,
+  #wzSolveBtn,
+  #wzLoadMapBtn,
+  #wzAutoFillBtn {
+    min-height: 44px;
+  }
+  .wizard-dots li {
+    min-height: 34px;
+    font-size: 0.78rem;
+    padding: 0.3rem 0.55rem 0.3rem 0.3rem;
+  }
+
+  /* Mode buttons stack full-width rather than crowding onto one line. */
+  #wzZombieModes,
+  #wzEscapeModes {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+  }
+  #wzZombieModes .mode-btn,
+  #wzEscapeModes .mode-btn {
+    flex: 1 1 8rem;
+  }
+}

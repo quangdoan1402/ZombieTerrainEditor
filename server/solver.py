@@ -100,17 +100,25 @@ def run_solver(job_dir, payload, on_progress):
 
 
 def cleanup_jobs(keep_ids):
-    """Delete all but the newest KEEP_JOBS job dirs (never those in keep_ids)."""
+    """Delete all but the newest KEEP_JOBS job dirs (never those in keep_ids).
+
+    Returns the set of job ids whose directories survive, so the caller can drop
+    the matching in-memory entries instead of holding them forever.
+    """
     if not config.JOBS_DIR.exists():
-        return
+        return set(keep_ids)
     dirs = sorted(
         (d for d in config.JOBS_DIR.iterdir() if d.is_dir()),
         key=lambda d: d.stat().st_mtime,
         reverse=True,
     )
-    for d in dirs[config.KEEP_JOBS:]:
-        if d.name not in keep_ids:
+    kept = set(keep_ids)
+    for i, d in enumerate(dirs):
+        if i < config.KEEP_JOBS or d.name in keep_ids:
+            kept.add(d.name)
+        else:
             shutil.rmtree(d, ignore_errors=True)
+    return kept
 
 
 def find_job_dir(job_id):

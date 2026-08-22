@@ -22,9 +22,39 @@ const ANIM_SCRUB_STEPS = 1000; // resolution of the scrub slider
    case when the page is served by server/app.py itself. When the editor is
    opened another way (npx serve on :3000, a file:// URL, Live Server, ...)
    same-origin /api/* hits the static server instead, so fall back to the
-   backend's own port. The backend sends permissive CORS headers for this. */
+   backend's own port. The backend allows those origins by name.
+
+   Deployed, the two halves live apart: Vercel serves this page and the solver
+   runs on Fly, so the page needs to be told where that is. The URL comes from a
+   <meta name="planner-api"> in index.html -- configuration, not code, so the
+   same files work in both places -- and ?api= overrides it for testing against
+   a different backend. Probing order below still ends with same-origin and
+   localhost, so local development is unaffected. */
 const PLANNER_API_FALLBACK = "http://localhost:8000";
 let plannerApiBase = "";
+
+function metaContent(name) {
+  const el = document.querySelector(`meta[name="${name}"]`);
+  const v = el && el.content ? el.content.trim() : "";
+  // An unfilled placeholder is not a URL; treat it as absent.
+  return v && !v.startsWith("__") ? v.replace(/\/$/, "") : "";
+}
+
+function plannerConfiguredApi() {
+  const override = new URLSearchParams(location.search).get("api");
+  return (override ? override.replace(/\/$/, "") : "") || metaContent("planner-api");
+}
+
+/* Sent on /api/solve when the backend is configured to require it. This ships in
+   the page and anyone can read it in devtools -- it keeps other sites and casual
+   scripted abuse off the solver, and is not authentication.
+
+   ?key= exists for the same reason as ?api=: with a Cloudflare quick tunnel the
+   backend URL changes every restart, so both are carried in the link (and in the
+   QR code made from it) rather than baked into the page and redeployed. */
+function plannerApiKey() {
+  return new URLSearchParams(location.search).get("key") || metaContent("planner-key");
+}
 
 let plannerMode = "terrain";
 let plannerDensity = new Float32Array(0); // screen-indexed, N*N
@@ -154,11 +184,15 @@ function plannerPointerMove(e) {
   }
 }
 
-window.addEventListener("mouseup", () => {
+// pointerup/pointercancel rather than mouseup so a touch drag ends properly;
+// see the Pointer Events note on the canvas listeners in app.js.
+function plannerEndDrag() {
   if (plannerPainting || plannerDragAnchor) scheduleSave();
   plannerPainting = false;
   plannerDragAnchor = null;
-});
+}
+window.addEventListener("pointerup", plannerEndDrag);
+window.addEventListener("pointercancel", plannerEndDrag);
 
 function plannerPaintDensityAt(row, col) {
   const value =
@@ -297,9 +331,12 @@ function plannerSetStatus(text, isError) {
 }
 
 async function plannerApi(path, payload) {
+  const headers = { "Content-Type": "application/json" };
+  const key = plannerApiKey();
+  if (key) headers["X-Planner-Key"] = key;
   const res = await fetch(plannerApiBase + path, {
     method: payload === undefined ? "GET" : "POST",
-    headers: { "Content-Type": "application/json" },
+    headers,
     body: payload === undefined ? undefined : JSON.stringify(payload),
   });
   const body = await res.json().catch(() => ({}));
@@ -625,10 +662,11 @@ function frameIndexAt(t) {
 /* ---------- Drawing ---------- */
 
 function plannerOnCanvasResized() {
+  // Bitmap stays at displaySizePx so the overlay keeps its drawing resolution
+  // (plannerCellRect works off plannerCanvas.width). The CSS box is 100% of the
+  // wrap, set in style.css, so it scales down with the map on narrow screens.
   plannerCanvas.width = displaySizePx;
   plannerCanvas.height = displaySizePx;
-  plannerCanvas.style.width = displaySizePx + "px";
-  plannerCanvas.style.height = displaySizePx + "px";
   plannerRedraw();
 }
 
@@ -1008,7 +1046,9 @@ function plannerOnGridResized(newN) {
 /* Probe same origin first, then the backend's own port. Returns the health
    payload and leaves plannerApiBase pointing at whichever answered. */
 async function plannerFindBackend() {
-  const candidates = ["", PLANNER_API_FALLBACK];
+  // Configured backend first, then same origin, then the local dev port.
+  const candidates = [plannerConfiguredApi(), "", PLANNER_API_FALLBACK]
+    .filter((base, i, all) => all.indexOf(base) === i);
   for (const base of candidates) {
     try {
       const res = await fetch(base + "/api/health");

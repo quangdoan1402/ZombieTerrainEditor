@@ -1,0 +1,17 @@
+# The solver backend runs on your own machine and is reached through the
+# Cloudflare tunnel (scripts/serve-public.sh), never deployed here.
+server/
+# Everything below is local-only clutter.
+.claude/
+*.md
+
+# An empty lockfile with no package.json beside it; leaving it in makes Vercel
+# detect a Node project and look for a build that does not exist.
+package-lock.json
+
+# Local operator tooling: starts the backend and the tunnel on your own machine.
+# No secrets in it (the key is generated per run), but it is not part of the site.
+scripts/
+
+# macOS clutter.
+.DS_Store

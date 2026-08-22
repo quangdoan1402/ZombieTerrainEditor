@@ -2,11 +2,23 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
+<!-- Without this a phone lays the page out at 980px and scales it down to ~38%,
+     which also stops every fluid rule in style.css from ever engaging.
+     user-scalable is left at its default so pinch-zoom still works. -->
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
+<!-- Where the solver backend lives, for deployments where this page and the
+     solver are hosted separately (Vercel serves this; Fly runs the solver).
+     Leave both empty for a purely local run: planner.js then falls back to the
+     page's own origin and http://localhost:8000, exactly as before.
+     planner-key is not a secret -- it is readable here and in devtools; it only
+     keeps other sites and casual scripts off the solver. -->
+<meta name="planner-api" content="">
+<meta name="planner-key" content="">
 <title>Zombie Terrain Editor</title>
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=20260822143000">
 </head>
 <body>
   <header>
@@ -47,6 +59,8 @@
             <option value="500" selected>500 m — a campus</option>
             <option value="1000">1 km — a village</option>
             <option value="2000">2 km — a small town</option>
+            <option value="5000">5 km — a town and its outskirts</option>
+            <option value="10000">10 km — a whole district</option>
           </select>
         </label>
         <label>Detail
@@ -68,6 +82,10 @@
         <button id="wzSkipLocationBtn" class="link-btn" type="button">Skip — use flat ground instead</button>
       </div>
       <p id="wzStep1Status" class="status-text"></p>
+      <p id="wzPanHint" class="wizard-note" hidden>
+        This is the real map. <b>Drag it</b> to recentre if the area you want isn't in
+        the middle — it reloads around wherever you drop it.
+      </p>
     </section>
 
     <!-- Step 2 -->
@@ -441,8 +459,8 @@
     </div>
   </div>
 
-  <script src="app.js?v=13"></script>
-  <script src="planner.js?v=1"></script>
-  <script src="wizard.js?v=1"></script>
+  <script src="app.js?v=20260822143000"></script>
+  <script src="planner.js?v=20260822143000"></script>
+  <script src="wizard.js?v=20260822143000"></script>
 </body>
 </html>
