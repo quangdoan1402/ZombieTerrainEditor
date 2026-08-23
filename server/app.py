@@ -7,6 +7,7 @@ thread; the browser polls /api/jobs/<id>.
 Run:  pip install -r requirements.txt && python app.py
 Then open http://localhost:8000
 """
+import ipaddress
 import json
 import os
 import threading
@@ -38,8 +39,34 @@ LOCAL_ORIGINS = {
 }
 
 
+def is_private_origin(origin):
+    """True for an http origin whose host is a loopback or private-range IP.
+
+    Serving the editor to a tablet over the LAN (`npx serve` on one port, this
+    backend on another) produces an origin like http://10.18.205.55:3000, which
+    no fixed list can predict -- the address changes with DHCP. Accepting the
+    private ranges is proportionate: to hold such an origin a page must already
+    be served from inside the same network, and this backend only listens there.
+    Public origins still have to be named explicitly in ALLOWED_ORIGINS.
+    """
+    try:
+        parsed = urllib.parse.urlparse(origin)
+        if parsed.scheme != "http" or not parsed.hostname:
+            return False
+        ip = ipaddress.ip_address(parsed.hostname)
+    except ValueError:
+        return False  # a hostname rather than a literal IP
+    return ip.is_private or ip.is_loopback
+
+
 def origin_allowed(origin):
-    return bool(origin) and (origin in LOCAL_ORIGINS or origin in config.ALLOWED_ORIGINS)
+    if not origin:
+        return False
+    return (
+        origin in LOCAL_ORIGINS
+        or origin in config.ALLOWED_ORIGINS
+        or is_private_origin(origin)
+    )
 
 
 @app.after_request
