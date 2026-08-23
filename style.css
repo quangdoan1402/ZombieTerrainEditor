@@ -979,12 +979,25 @@ button.primary:hover { background: var(--accent-fill-hi); }
   }
 
   /* Anything below 16px makes iOS zoom the page when the field takes focus,
-     and it does not zoom back out afterwards. */
+     and it does not zoom back out afterwards.
+
+     The selectors are scoped rather than bare on purpose: base rules like
+     `.wizard-row input[type="text"]` score (0,2,1), and a media query adds no
+     specificity of its own, so a bare `input[type="text"]` at (0,1,1) loses no
+     matter where it sits in the file. Matching the scope of the rules being
+     overridden is what makes this actually apply. */
   input[type="text"],
   input[type="search"],
   input[type="number"],
   select,
-  textarea {
+  textarea,
+  .wizard-row input[type="text"],
+  .wizard-row input[type="number"],
+  .wizard-row select,
+  .location-row input[type="text"],
+  .location-row input[type="number"],
+  .grid-controls input[type="number"],
+  .elevation-controls input[type="number"] {
     font-size: 16px;
   }
 
