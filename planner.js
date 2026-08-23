@@ -347,6 +347,19 @@ async function plannerApi(path, payload) {
 }
 
 findPathBtn.addEventListener("click", async () => {
+  // Without this the request goes to whatever plannerApiBase happens to be --
+  // on a deployed page that is the static host, which answers 404 and produces
+  // an error naming /api/solve rather than the missing backend.
+  if (plannerBackendProblem) {
+    const p = plannerBackendProblem;
+    plannerSetStatus(
+      p.configured
+        ? `No solver to send this to: ${p.configured} is unreachable (${p.lastError}).`
+        : "No solver to send this to — the planner backend is not running.",
+      true
+    );
+    return;
+  }
   if (!plannerTargetRects.length) {
     plannerSetStatus("Draw at least one target rectangle first.", true);
     return;
@@ -1043,25 +1056,47 @@ function plannerOnGridResized(newN) {
 
 /* ---------- Boot ---------- */
 
-/* Probe same origin first, then the backend's own port. Returns the health
-   payload and leaves plannerApiBase pointing at whichever answered. */
+/* Find the backend and leave plannerApiBase pointing at whichever answered.
+   Returns the health payload, or null with plannerBackendProblem describing why.
+
+   When an explicit backend is configured (?api= or the meta tag) it is the ONLY
+   candidate. Falling back from a configured-but-unreachable backend used to make
+   failures actively misleading: plannerApiBase stayed "", so the next /api/solve
+   went to the page's own origin, and a static host answered 404 with an HTML
+   body. The user saw "/api/solve failed (404)" -- which points at the solver,
+   when the real problem was that the configured backend never resolved. The
+   fallbacks cannot work in that situation anyway: the page's own origin has no
+   solver, and localhost is the *viewer's* machine, not the one running it. */
+let plannerBackendProblem = null;
+
 async function plannerFindBackend() {
-  // Configured backend first, then same origin, then the local dev port.
-  const candidates = [plannerConfiguredApi(), "", PLANNER_API_FALLBACK]
-    .filter((base, i, all) => all.indexOf(base) === i);
+  const configured = plannerConfiguredApi();
+  const candidates = configured
+    ? [configured]
+    : ["", PLANNER_API_FALLBACK];
+
+  let lastError = null;
   for (const base of candidates) {
     try {
       const res = await fetch(base + "/api/health");
-      if (!res.ok) continue;
+      if (!res.ok) {
+        lastError = `${base || "this page's origin"} answered ${res.status}`;
+        continue;
+      }
       const health = await res.json();
       if (health && health.ok) {
         plannerApiBase = base;
+        plannerBackendProblem = null;
         return health;
       }
+      lastError = `${base || "this page's origin"} did not look like the solver`;
     } catch (e) {
-      /* try the next candidate */
+      // A DNS block or a refused connection lands here. Browsers deliberately
+      // give no detail, so name the address rather than echo a vague message.
+      lastError = `could not reach ${base || "this page's origin"}`;
     }
   }
+  plannerBackendProblem = { configured, lastError };
   return null;
 }
 
@@ -1070,10 +1105,15 @@ async function plannerFindBackend() {
   plannerInit(saved && saved.planner ? saved.planner : null);
   plannerFindBackend().then((health) => {
     if (!health) {
+      const p = plannerBackendProblem || {};
       plannerSetStatus(
-        "Planner backend not reachable — start it with: " +
-          "server/venv/bin/python server/app.py " +
-          `(expected at ${PLANNER_API_FALLBACK} or this page's own origin).`,
+        p.configured
+          ? `Solver not reachable at ${p.configured} — ${p.lastError}. ` +
+            "The address may be blocked on this network, or the solver may have " +
+            "stopped. Solving is unavailable; everything else still works."
+          : "Planner backend not reachable — start it with: " +
+            "server/venv/bin/python server/app.py " +
+            `(expected at ${PLANNER_API_FALLBACK} or this page's own origin).`,
         true
       );
       return;
