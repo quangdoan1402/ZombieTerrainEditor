@@ -951,9 +951,33 @@ async function fetchTileComposite(urlTemplate, lat, lon, areaMeters, maxZoom) {
 
 const MAP_TILE_TEMPLATE = "https://basemaps.cartocdn.com/rastertiles/voyager_nolabels/{z}/{x}/{y}.png";
 
+/* CARTO requires a key for its raster basemaps; without one every tile comes
+   back stamped with "API KEY REQUIRED". The tiles still load either way, so a
+   missing key degrades the look rather than breaking the app -- and
+   classifyCellVotes drops the watermark text before classifying, so auto-fill
+   stays correct in both cases.
+
+   The key lives in a <meta> tag rather than in this file so the same source
+   works locally, over the LAN and on Vercel with no build step, matching how
+   planner-api is configured. It is a public client-side key by nature: every
+   tile request carries it. Read at call time, not cached, so editing the tag
+   takes effect on the next fetch. */
+function metaTagContent(name) {
+  const el = document.querySelector(`meta[name="${name}"]`);
+  const v = el && el.content ? el.content.trim() : "";
+  return v && !v.startsWith("__") ? v : "";   // ignore an unfilled placeholder
+}
+
+function mapTileTemplate() {
+  const key = metaTagContent("carto-key");
+  return key
+    ? `${MAP_TILE_TEMPLATE}?key=${encodeURIComponent(key)}`
+    : MAP_TILE_TEMPLATE;
+}
+
 async function fetchMapOverlay(lat, lon, areaMeters) {
   const { canvas: composite, zoom } = await fetchTileComposite(
-    MAP_TILE_TEMPLATE,
+    mapTileTemplate(),
     lat,
     lon,
     areaMeters,
@@ -1561,16 +1585,72 @@ const THIN_FEATURE_THRESHOLDS = {
   urban: 0.04,
 }; // terrain name (lowercase) -> min fraction of a cell's pixels; add more if the same issue shows up elsewhere
 
+/* Pixels that belong to text stamped over the map rather than to the map.
+ *
+ * CARTO watermarks unkeyed raster tiles with a diagonal "API KEY REQUIRED".
+ * Measured on a real tile that is ~1.9% of the pixels, and every one of them
+ * classifies as Urban -- their neutral grey is nearest to Urban's matchColor
+ * #efedea. With urban's presence threshold at 4%, any cell the text crosses
+ * flipped to Urban, so auto-fill grew diagonal streaks of buildings that are
+ * not there.
+ *
+ * Nothing genuine in voyager_nolabels is both neutral and this dark: roads
+ * render white or near-white, buildings #efedea, water blue, woodland green.
+ * (Urban #757575 and Road #2b2b2b are *display* colours -- classification
+ * compares against matchColor, which is what the tiles actually contain.) So
+ * dropping neutral-and-dark pixels removes the overlay and nothing else, and it
+ * keeps working if a key is added later or a future style stamps something new.
+ */
+const OVERLAY_TEXT_MAX_CHROMA = 0.06;   // near-neutral
+/* Sits in a real gap in the data. Binning the near-neutral pixels of a
+   watermarked tile by brightness: the solid strokes land at 110-210, their
+   anti-aliased edges at 220-235, then nothing until buildings (#efedea, mean
+   236.7), land (#fbf8f3, 247.3) and roads (~255). Nothing genuine in this style
+   is both neutral and darker than 235 -- a building edge anti-aliased against
+   the land blends *between* 236.7 and 247.3, never below. Cutting at 235
+   therefore takes the strokes and their edges and leaves real features alone;
+   at 200 the edges survived and the streaks were still plainly visible.
+   Worth re-checking against a keyed (watermark-free) tile when one is
+   available, since that is the only true reference. */
+const OVERLAY_TEXT_MAX_MEAN = 235;
+
+function isOverlayTextPixel(r, g, b) {
+  const chroma = (Math.max(r, g, b) - Math.min(r, g, b)) / 255;
+  return chroma < OVERLAY_TEXT_MAX_CHROMA && (r + g + b) / 3 < OVERLAY_TEXT_MAX_MEAN;
+}
+
 function classifyCellVotes(srcData, srcW, x0, x1, y0, y1) {
   const counts = new Map();
   let total = 0;
+  let skipped = 0;
   for (let y = y0; y < y1; y++) {
     let p = (y * srcW + x0) * 4;
     for (let x = x0; x < x1; x++) {
+      if (isOverlayTextPixel(srcData[p], srcData[p + 1], srcData[p + 2])) {
+        skipped++;
+        p += 4;
+        continue;
+      }
       const id = nearestTerrainId(srcData[p], srcData[p + 1], srcData[p + 2]);
       counts.set(id, (counts.get(id) || 0) + 1);
-      total++;
+      total++;   // voted pixels only, so the presence thresholds keep their meaning
       p += 4;
+    }
+  }
+
+  // A cell buried under the watermark has nothing trustworthy left to vote on;
+  // classifying from a handful of survivors is worse than using everything.
+  if (total === 0 || skipped > total) {
+    counts.clear();
+    total = 0;
+    for (let y = y0; y < y1; y++) {
+      let p = (y * srcW + x0) * 4;
+      for (let x = x0; x < x1; x++) {
+        const id = nearestTerrainId(srcData[p], srcData[p + 1], srcData[p + 2]);
+        counts.set(id, (counts.get(id) || 0) + 1);
+        total++;
+        p += 4;
+      }
     }
   }
 

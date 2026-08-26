@@ -10,15 +10,22 @@
 <meta http-equiv="Pragma" content="no-cache">
 <meta http-equiv="Expires" content="0">
 <!-- Where the solver backend lives, for deployments where this page and the
-     solver are hosted separately (Vercel serves this; Fly runs the solver).
+     solver are hosted separately (Vercel serves this page; the solver runs on
+     your own machine, reached over the LAN or a tunnel).
      Leave both empty for a purely local run: planner.js then falls back to the
      page's own origin and http://localhost:8000, exactly as before.
      planner-key is not a secret -- it is readable here and in devtools; it only
      keeps other sites and casual scripts off the solver. -->
 <meta name="planner-api" content="">
 <meta name="planner-key" content="">
+<!-- CARTO now requires a key for its raster basemaps and stamps
+     "API KEY REQUIRED" across every tile without one. A key is free within a
+     fair-use limit (non-commercial) from https://carto.com/basemaps/apikey/.
+     Leave empty and the map still loads, just watermarked -- and the watermark
+     text is filtered out before terrain classification either way. -->
+<meta name="carto-key" content="">
 <title>Zombie Terrain Editor</title>
-<link rel="stylesheet" href="style.css?v=20260823013000">
+<link rel="stylesheet" href="style.css?v=20260826123000">
 </head>
 <body>
   <header>
@@ -459,8 +466,8 @@
     </div>
   </div>
 
-  <script src="app.js?v=20260823013000"></script>
-  <script src="planner.js?v=20260823013000"></script>
-  <script src="wizard.js?v=20260823013000"></script>
+  <script src="app.js?v=20260826123000"></script>
+  <script src="planner.js?v=20260826123000"></script>
+  <script src="wizard.js?v=20260826123000"></script>
 </body>
 </html>
