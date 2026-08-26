@@ -18,14 +18,8 @@
      keeps other sites and casual scripts off the solver. -->
 <meta name="planner-api" content="">
 <meta name="planner-key" content="">
-<!-- CARTO now requires a key for its raster basemaps and stamps
-     "API KEY REQUIRED" across every tile without one. A key is free within a
-     fair-use limit (non-commercial) from https://carto.com/basemaps/apikey/.
-     Leave empty and the map still loads, just watermarked -- and the watermark
-     text is filtered out before terrain classification either way. -->
-<meta name="carto-key" content="">
 <title>Zombie Terrain Editor</title>
-<link rel="stylesheet" href="style.css?v=20260826123000">
+<link rel="stylesheet" href="style.css?v=20260826143000">
 </head>
 <body>
   <header>
@@ -258,7 +252,7 @@
           <button id="fetchMapBtn">Fetch Map &amp; Load as Overlay</button>
         </div>
         <p id="geocodeStatus" class="status-text"></p>
-        <p class="attribution">Map tiles &copy; <a href="https://carto.com/attributions" target="_blank" rel="noopener">CARTO</a>, map data &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors</p>
+        <p class="attribution">Map tiles &amp; data &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors</p>
       </div>
       <div class="elevation-controls">
         <div class="location-row">
@@ -466,8 +460,9 @@
     </div>
   </div>
 
-  <script src="app.js?v=20260826123000"></script>
-  <script src="planner.js?v=20260826123000"></script>
-  <script src="wizard.js?v=20260826123000"></script>
+  <script src="app.js?v=20260826143000"></script>
+  <script src="planner.js?v=20260826143000"></script>
+  <script src="osm.js?v=20260826143000"></script>
+  <script src="wizard.js?v=20260826143000"></script>
 </body>
 </html>

@@ -107,8 +107,16 @@ def index():
 
 @app.route("/<path:filename>")
 def static_files(filename):
+    # Bundled OpenStreetMap extracts, so the poster location auto-fills with no
+    # network. Constrained to data/osm/*.json rather than opening the tree up.
+    if (
+        filename.startswith("data/osm/")
+        and filename.endswith(".json")
+        and ".." not in filename
+    ):
+        return send_from_directory(config.EDITOR_DIR, filename)
     # Only the editor's own top-level assets; everything else 404s.
-    if filename in ("app.js", "planner.js", "wizard.js", "style.css", "index.html"):
+    if filename in ("app.js", "planner.js", "wizard.js", "osm.js", "style.css", "index.html"):
         response = send_from_directory(config.EDITOR_DIR, filename)
         # Always revalidate. Without this the browser keeps whatever it cached
         # under `app.js?v=13` forever, so edits to the JS silently don't apply
@@ -208,6 +216,60 @@ def api_geocode():
         return jsonify({"error": f"place lookup failed: {e}"}), 502
 
     _geocode_cache[key] = data
+    return jsonify(data)
+
+
+# ---------- Overpass proxy ----------
+# Terrain now comes from OpenStreetMap's own tags rather than from the colours of
+# a rendered basemap, so auto-fill queries Overpass. Same reasoning as the geocode
+# proxy above: Overpass does send permissive CORS, but so did Nominatim, and
+# Safari's tracking prevention refused that anyway. A same-origin request is what
+# actually survives, and this process can send an identifying User-Agent.
+#
+# The page sends the Overpass QL it built, and this forwards it verbatim. The
+# destination is fixed, so the query text selects data and cannot select a host.
+OVERPASS_URL = "https://overpass-api.de/api/interpreter"
+OVERPASS_UA = GEOCODE_UA
+OVERPASS_MAX_QUERY = 20000        # a bbox query is a few hundred bytes
+_overpass_cache = {}
+_overpass_last_call = 0.0
+_overpass_lock = threading.Lock()
+
+
+@app.route("/api/osm", methods=["POST"])
+def api_osm():
+    """Relay an Overpass query. Body is the raw Overpass QL."""
+    global _overpass_last_call
+    query = (request.get_data(as_text=True) or "").strip()
+    if not query:
+        return jsonify({"error": "empty query"}), 400
+    if len(query) > OVERPASS_MAX_QUERY:
+        return jsonify({"error": "query too large"}), 413
+
+    if query in _overpass_cache:
+        return jsonify(_overpass_cache[query])
+
+    body = urllib.parse.urlencode({"data": query}).encode("utf-8")
+    req = urllib.request.Request(
+        OVERPASS_URL, data=body, headers={"User-Agent": OVERPASS_UA}
+    )
+    try:
+        with _overpass_lock:
+            # Overpass is a shared free service; space out calls rather than
+            # hammering it when someone drags the map around.
+            gap = 1.0 - (time.monotonic() - _overpass_last_call)
+            if gap > 0:
+                time.sleep(gap)
+            with urllib.request.urlopen(req, timeout=90) as upstream:
+                data = json.loads(upstream.read().decode("utf-8"))
+            _overpass_last_call = time.monotonic()
+    except Exception as e:
+        traceback.print_exc()
+        return jsonify({"error": f"map data lookup failed: {e}"}), 502
+
+    # Only cache real answers; an empty result is usually a timeout upstream.
+    if data.get("elements"):
+        _overpass_cache[query] = data
     return jsonify(data)
 
 

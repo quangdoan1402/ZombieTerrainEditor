@@ -949,30 +949,21 @@ async function fetchTileComposite(urlTemplate, lat, lon, areaMeters, maxZoom) {
   return { canvas: composite, desiredPx: plan.desiredPx, zoom: plan.zoom };
 }
 
-const MAP_TILE_TEMPLATE = "https://basemaps.cartocdn.com/rastertiles/voyager_nolabels/{z}/{x}/{y}.png";
-
-/* CARTO requires a key for its raster basemaps; without one every tile comes
-   back stamped with "API KEY REQUIRED". The tiles still load either way, so a
-   missing key degrades the look rather than breaking the app -- and
-   classifyCellVotes drops the watermark text before classifying, so auto-fill
-   stays correct in both cases.
-
-   The key lives in a <meta> tag rather than in this file so the same source
-   works locally, over the LAN and on Vercel with no build step, matching how
-   planner-api is configured. It is a public client-side key by nature: every
-   tile request carries it. Read at call time, not cached, so editing the tag
-   takes effect on the next fetch. */
-function metaTagContent(name) {
-  const el = document.querySelector(`meta[name="${name}"]`);
-  const v = el && el.content ? el.content.trim() : "";
-  return v && !v.startsWith("__") ? v : "";   // ignore an unfilled placeholder
-}
+/* OpenStreetMap's own tiles, which need no key.
+ *
+ * This used to be CARTO's voyager_nolabels, chosen because it renders no text:
+ * labels would have been classified as terrain. That constraint is gone now that
+ * land cover comes from OSM tags rather than tile pixels (see osm.js), so the
+ * basemap is purely decorative and its labels are a help rather than a hazard.
+ * Dropping CARTO also drops its API-key requirement and its watermark, and gets
+ * ahead of its raster basemaps being retired.
+ *
+ * OSM's tile policy expects light use and an identifying Referer, which the
+ * browser sends automatically. A whole map fetch is 25-42 tiles. */
+const MAP_TILE_TEMPLATE = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
 
 function mapTileTemplate() {
-  const key = metaTagContent("carto-key");
-  return key
-    ? `${MAP_TILE_TEMPLATE}?key=${encodeURIComponent(key)}`
-    : MAP_TILE_TEMPLATE;
+  return MAP_TILE_TEMPLATE;
 }
 
 async function fetchMapOverlay(lat, lon, areaMeters) {
@@ -1530,12 +1521,14 @@ function renderAutoFillSourceStatus() {
     const lonStr = lon.toFixed(5);
     const osmUrl = `https://www.openstreetmap.org/#map=${zoom}/${latStr}/${lonStr}`;
     autoFillSourceStatus.innerHTML =
-      `Auto-fill source: CARTO "voyager_nolabels" map tiles (OSM-derived data), centered at ${latStr}, ${lonStr}, ` +
+      `Auto-fill source: OpenStreetMap land-cover tags, centered at ${latStr}, ${lonStr}, ` +
       `${areaMeters}m × ${areaMeters}m, zoom ${zoom} — ` +
       `<a href="${osmUrl}" target="_blank" rel="noopener">verify on OpenStreetMap</a>.`;
   } else if (overlaySourceInfo.type === "upload") {
     autoFillSourceStatus.textContent =
-      `Auto-fill source: manually uploaded file "${overlaySourceInfo.filename}" — verify by re-opening that file yourself.`;
+      `Auto-fill source: the colours of the uploaded file "${overlaySourceInfo.filename}" ` +
+      `— an uploaded image carries no map tags, so it is classified by colour. ` +
+      `Verify by re-opening that file yourself.`;
   }
 }
 
@@ -1704,29 +1697,67 @@ function classifyOverlayToGrid(img, destN) {
   return result;
 }
 
-autoFillBtn.addEventListener("click", () => {
+/* Two sources, picked by where the overlay came from.
+ *
+ * A fetched map has a known place and extent, so its terrain is read from
+ * OpenStreetMap's tags -- exact land cover instead of a guess from pixel colour.
+ * An uploaded image has no tags at all, so colour is the only signal there and
+ * the pixel classifier still handles it. */
+autoFillBtn.addEventListener("click", async () => {
   if (!overlayImg.src || overlayImg.style.display === "none") return;
+  const fromMap = overlaySourceInfo && overlaySourceInfo.type === "map"
+    && typeof osmBuildQuery === "function";
   if (gridHasNonDefaultPaint()) {
     const ok = window.confirm(
-      "Auto-fill overwrites the entire grid based on the overlay image's colors. Continue?"
+      fromMap
+        ? "Auto-fill overwrites the entire grid with land cover from OpenStreetMap. Continue?"
+        : "Auto-fill overwrites the entire grid based on the overlay image's colors. Continue?"
     );
     if (!ok) return;
   }
-  pushUndo("grid");
 
-  let classified;
-  try {
-    classified = classifyOverlayToGrid(overlayImg, N);
-  } catch (e) {
-    alert("Could not read the overlay image's pixel data: " + e.message);
-    return;
+  let classified, note = "";
+  if (fromMap) {
+    const { lat, lon, areaMeters } = overlaySourceInfo;
+    autoFillBtn.disabled = true;
+    const previous = autoFillSourceStatus.textContent;
+    autoFillSourceStatus.textContent = "Reading land cover from OpenStreetMap…";
+    try {
+      // Same plan the tiles were fetched with, so the two describe the same
+      // ground and the result lines up with what is on screen.
+      const plan = computeTileFetchPlan(lat, lon, areaMeters, 19);
+      const data = await osmLoad(osmBboxForPlan(plan), plan);
+      const raster = osmRasterize(data.json, plan, lat);
+      const res = osmToGrid(raster, N);
+      classified = res.grid;
+      note = ` ${(100 * res.coverage).toFixed(0)}% of cells came from a mapped feature`
+           + ` (${raster.featureCount} features${data.cached ? ", bundled extract" : ""}).`;
+      if (res.coverage < 0.15) {
+        note += " That is low — OpenStreetMap may not cover this area in detail.";
+      }
+    } catch (e) {
+      autoFillSourceStatus.textContent = previous;
+      autoFillBtn.disabled = false;
+      alert("Could not read map data: " + e.message);
+      return;
+    }
+    autoFillBtn.disabled = false;
+  } else {
+    try {
+      classified = classifyOverlayToGrid(overlayImg, N);
+    } catch (e) {
+      alert("Could not read the overlay image's pixel data: " + e.message);
+      return;
+    }
   }
 
+  pushUndo("grid");
   for (let i = 0; i < grid.length; i++) {
     grid[i] = classified[i];
   }
   fullRedraw();
   renderAutoFillSourceStatus();
+  if (note) autoFillSourceStatus.textContent += note;
   scheduleSave();
 });
 
