@@ -28,6 +28,16 @@ const MAX_AREA_M = 20000;
 const TARGET_SOURCE_PX = 1024;
 const MAX_MAP_TILES = 64; // raised alongside TARGET_SOURCE_PX so larger areas at the new higher zoom don't hit the tile cap
 const TILE_FETCH_CONCURRENCY = 4;
+/* A stalled tile request fires neither onload nor onerror, so without a timeout
+   one blocked connection leaves the whole composite promise pending forever and
+   the UI sits on "Loading the map..." with nothing to report. Safari is where
+   this shows up: a content blocker, iCloud Private Relay, or a captive network
+   can hold a cross-origin image open indefinitely rather than refusing it. */
+const TILE_LOAD_TIMEOUT_MS = 15000;
+/* Stop after this many consecutive tile failures. One or two can be transient;
+   a run of them means the host is unreachable from here, and grinding through
+   the rest only delays a message the user needs now. */
+const TILE_GIVE_UP_AFTER = 4;
 const MIN_GRAYSCALE_PX = 64;
 const MAX_GRAYSCALE_PX = 4096;
 const DEFAULT_GRAYSCALE_PX = 1600;
@@ -862,8 +872,19 @@ function fetchTileImage(urlTemplate, z, x, y) {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.crossOrigin = "anonymous";
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error(`Failed to load tile ${url}`));
+    let settled = false;
+    const settle = (fn, arg) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn(arg);
+    };
+    const timer = setTimeout(() => {
+      img.src = ""; // drop the in-flight load rather than leaving it pending
+      settle(reject, new Error(`Timed out loading tile ${url}`));
+    }, TILE_LOAD_TIMEOUT_MS);
+    img.onload = () => settle(resolve, img);
+    img.onerror = () => settle(reject, new Error(`Failed to load tile ${url}`));
     img.src = url;
   });
 }
@@ -917,7 +938,7 @@ function computeTileFetchPlan(lat, lon, areaMeters, maxZoom) {
   return { zoom, desiredPx, left, top, tileCoords };
 }
 
-async function fetchTileComposite(urlTemplate, lat, lon, areaMeters, maxZoom) {
+async function fetchTileComposite(urlTemplate, lat, lon, areaMeters, maxZoom, onProgress) {
   const plan = computeTileFetchPlan(lat, lon, areaMeters, maxZoom);
   const composite = document.createElement("canvas");
   composite.width = plan.desiredPx;
@@ -937,14 +958,43 @@ async function fetchTileComposite(urlTemplate, lat, lon, areaMeters, maxZoom) {
   // scaling needed.
   compCtx.imageSmoothingEnabled = false;
 
+  /* Report progress, and give up early when the host is clearly not answering.
+     A stalled tile takes TILE_LOAD_TIMEOUT_MS to fail, so 36 of them at four at a
+     time is over two minutes of the UI saying "Loading the map..." with nothing
+     to show for it -- and wzLoadPlace stops waiting after 60s, leaving that
+     message frozen on screen. Failing after a few consecutive timeouts turns a
+     silent hang into a message naming the host that would not load. */
+  let done = 0;
+  let consecutiveFailures = 0;
+  let firstFailure = null;
+  const total = plan.tileCoords.length;
+
   await runWithConcurrency(
     plan.tileCoords,
     async ({ tx, ty }) => {
-      const img = await fetchTileImage(urlTemplate, plan.zoom, tx, ty);
-      compCtx.drawImage(img, Math.round(tx * 256 - plan.left), Math.round(ty * 256 - plan.top));
+      if (consecutiveFailures >= TILE_GIVE_UP_AFTER) return;   // already doomed
+      try {
+        const img = await fetchTileImage(urlTemplate, plan.zoom, tx, ty);
+        compCtx.drawImage(img, Math.round(tx * 256 - plan.left), Math.round(ty * 256 - plan.top));
+        consecutiveFailures = 0;
+      } catch (e) {
+        consecutiveFailures++;
+        if (!firstFailure) firstFailure = e;
+      }
+      done++;
+      if (onProgress) onProgress(done, total);
     },
     TILE_FETCH_CONCURRENCY
   );
+
+  if (consecutiveFailures >= TILE_GIVE_UP_AFTER) {
+    const host = (() => { try { return new URL(urlTemplate).host; } catch (e) { return "the tile server"; } })();
+    throw new Error(
+      `Could not load map tiles from ${host} — ${consecutiveFailures} in a row failed. ` +
+      `The connection may be blocked or filtered on this network. ` +
+      `(${firstFailure ? firstFailure.message : "no detail"})`
+    );
+  }
 
   return { canvas: composite, desiredPx: plan.desiredPx, zoom: plan.zoom };
 }
@@ -966,13 +1016,14 @@ function mapTileTemplate() {
   return MAP_TILE_TEMPLATE;
 }
 
-async function fetchMapOverlay(lat, lon, areaMeters) {
+async function fetchMapOverlay(lat, lon, areaMeters, onProgress) {
   const { canvas: composite, zoom } = await fetchTileComposite(
     mapTileTemplate(),
     lat,
     lon,
     areaMeters,
-    19
+    19,
+    onProgress
   );
   return { canvas: composite, zoom };
 }
@@ -1487,7 +1538,12 @@ fetchMapBtn.addEventListener("click", async () => {
   fetchMapBtn.disabled = true;
   geocodeStatus.textContent = "Fetching map tiles...";
   try {
-    const { canvas: composite, zoom } = await fetchMapOverlay(parsed.lat, parsed.lon, areaMeters);
+    const { canvas: composite, zoom } = await fetchMapOverlay(
+      parsed.lat, parsed.lon, areaMeters,
+      (done, total) => {
+        geocodeStatus.textContent = `Fetching map tiles… ${done} of ${total}`;
+      }
+    );
     overlayImg.onload = () => {
       autoFillBtn.disabled = false;
     };

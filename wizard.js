@@ -238,14 +238,36 @@ function wzWatchGeocodeResults() {
       const item = document.createElement("div");
       item.className = "geocode-result";
       item.textContent = src.textContent;
+      // A div with cursor:pointer is invisible to the keyboard and to screen
+      // readers, so the one step the flow cannot proceed without was reachable
+      // by mouse alone.
+      item.setAttribute("role", "button");
+      item.tabIndex = 0;
       item.addEventListener("click", () => {
         src.click(); // sets latLonInput through the original handler
-        out.querySelectorAll(".geocode-result").forEach((n) => n.classList.remove("chosen"));
+        out.querySelectorAll(".geocode-result").forEach((n) => {
+          n.classList.remove("chosen");
+          n.setAttribute("aria-pressed", "false");
+        });
         item.classList.add("chosen");
+        item.setAttribute("aria-pressed", "true");
         $("wzStep1Status").textContent = "Selected: " + src.textContent;
+      });
+      item.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          item.click();
+        }
       });
       out.appendChild(item);
     });
+    // Pick the top result automatically. Nominatim already returns these in
+    // relevance order, and leaving nothing selected was a dead end: "Load this
+    // place" gates on latLonInput, so searching and then pressing it just
+    // answered "pick one of the results" without loading anything. Selecting is
+    // still one click away for any other row.
+    const first = out.querySelector(".geocode-result");
+    if (first) first.click();
     finish(true);
     return true;
   };

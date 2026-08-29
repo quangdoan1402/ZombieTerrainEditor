@@ -217,6 +217,11 @@ main {
   background: var(--border-hover);
 }
 
+.geocode-result:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
 .status-text {
   font-size: 0.8rem;
   color: var(--text-muted);
