@@ -80,8 +80,64 @@ function wzApplyStepVisibility() {
   if (wantsMap && typeof plannerRedraw === "function") plannerRedraw();
 }
 
+/* What each step is responsible for producing. Going back to a step discards
+   everything the later ones made, so the wizard never shows a step whose inputs
+   have since changed underneath its output -- zombies painted on terrain that
+   was then refilled, or a route solved for a start point that has moved.
+
+   Every clear pushes an undo entry first, so Ctrl+Z brings the work back if the
+   step was revisited only to look. */
+function wzHasWorkFrom(fromStep) {
+  if (fromStep <= 2 && typeof grid !== "undefined" && gridHasNonDefaultPaint()) return true;
+  if (fromStep <= 3 && (plannerBlobs.length || plannerDensity.some((v) => v > 0))) return true;
+  if (fromStep <= 4 && (plannerTargetRects.length || plannerStart)) return true;
+  if (fromStep <= 5 && (plannerPath || plannerHeatmap || plannerJobId)) return true;
+  return false;
+}
+
+function wzClearFrom(fromStep) {
+  if (!wzHasWorkFrom(fromStep)) return false;
+  pushUndo("all");
+
+  if (fromStep <= 5) {
+    // Step 5: the solve and its playback.
+    animStop();
+    animTime = 0;
+    plannerPath = null;
+    plannerHeatmap = null;
+    plannerJobId = null;
+    animFrames = null;
+    animFramesJobId = null;
+    animValueFrames = null;
+    animValueFramesJobId = null;
+    retraceBtn.disabled = true;
+    plannerUpdatePlaybackUI();
+  }
+  if (fromStep <= 4) {
+    plannerTargetRects.length = 0;
+    plannerStart = null;
+  }
+  if (fromStep <= 3) {
+    plannerDensity.fill(0);
+    plannerBlobs.length = 0;
+  }
+  if (fromStep <= 2) {
+    // Terrain back to the default fill, leaving the map itself in place: step 1
+    // owns the map, and going back to step 2 should not discard the location.
+    grid.fill(defaultTerrainId);
+    fullRedraw();
+  }
+
+  plannerRedraw();
+  scheduleSave();
+  return true;
+}
+
 function wzGoTo(step) {
-  wzStep = Math.max(1, Math.min(WZ_STEPS, step));
+  const target = Math.max(1, Math.min(WZ_STEPS, step));
+  // Only going *backwards* discards; jumping forward to review changes nothing.
+  if (target < wzStep) wzClearFrom(target + 1);
+  wzStep = target;
   wzApplyStepVisibility();
   wzOnEnterStep();
   guidedPanel.scrollIntoView({ block: "start", behavior: "smooth" });
@@ -670,9 +726,58 @@ setInterval(() => {
 }, 250);
 
 $("wzRestartBtn").addEventListener("click", () => {
-  if (!window.confirm("Start over? This clears the map, the zombies and the route.")) return;
-  resetBtn.click();
+  if (!window.confirm("Start over? This clears the map, the terrain, the zombies and the route.")) return;
+  // resetBtn asks for confirmation of its own, which would be a second dialog
+  // for one decision already made -- and cancelling that one left the map on
+  // screen, looking as though Start over had done nothing. Do the reset here.
+  wzResetAll();
 });
+
+/* Everything the Developer tab's Reset does, minus its own confirm, plus
+   returning the wizard to its first step. */
+function wzResetAll() {
+  try {
+    localStorage.removeItem(STORAGE_KEY);
+  } catch (e) {
+    /* private mode; the in-memory reset below still applies */
+  }
+  if (typeof animStop === "function") animStop();
+
+  overlayImg.removeAttribute("src");
+  overlayImg.style.display = "none";
+  overlayImg.style.transform = "";
+  overlayFileInput.value = "";
+  autoFillBtn.disabled = true;
+  overlaySourceInfo = null;
+  renderAutoFillSourceStatus();
+  paintOpacityRange.value = 100;
+  canvas.style.opacity = 1;
+  brushSize = 1;
+  brushSizeInput.value = 1;
+  brushSizeLabel.textContent = "1";
+  invalidateElevationState();
+  grayscaleSizeInput.value = DEFAULT_GRAYSCALE_PX;
+  elevationStatus.textContent = "";
+  placeQueryInput.value = "";
+  latLonInput.value = "";
+  geocodeResults.innerHTML = "";
+  geocodeStatus.textContent = "";
+  resetUndoHistory();
+  initState(null);
+
+  // Put the wizard itself back to the beginning, and clear the text each step
+  // leaves behind -- otherwise step 1 still reports the place just discarded.
+  $("wzPlaceInput").value = "";
+  $("wzGeoResults").innerHTML = "";
+  for (const id of ["wzStep1Status", "wzStep2Status", "wzStep3Status",
+                    "wzStep4Status", "wzSolveStatus"]) {
+    const el = $(id);
+    if (el) el.textContent = "";
+  }
+  wzSkippedLocation = false;
+  wzGoTo(1);
+  wzShowRealMap(false);
+}
 
 /* Called by app.js after an undo/redo restores state, so the guided panels
    don't keep showing stale zone counts or exposure words. */
