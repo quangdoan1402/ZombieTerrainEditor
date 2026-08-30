@@ -401,20 +401,38 @@ async function wzLoadPlace() {
   }
   fetchMapBtn.click();
   await wzUntil(() => !fetchMapBtn.disabled, 60000);
-  $("wzStep1Status").textContent = geocodeStatus.textContent;
+  // Whether the map arrived is a fact about the overlay, not about the message:
+  // the two fetches hit different hosts (tiles vs. AWS elevation), so one can
+  // fail while the other succeeds. This used to report the hills' outcome over
+  // the map's, which is how "Map and hills loaded" appeared above an empty stage.
+  const mapOk = wzMapLoaded();
+  const mapMsg = geocodeStatus.textContent;
+  $("wzStep1Status").textContent = mapMsg;
 
   if ($("wzUseHillsChk").checked) {
-    $("wzStep1Status").textContent = "Map loaded. Fetching the hills…";
+    $("wzStep1Status").textContent = mapOk
+      ? "Map loaded. Fetching the hills…"
+      : "The map could not be loaded. Fetching the hills anyway…";
     fetchElevationBtn.click();
     await wzUntil(() => !fetchElevationBtn.disabled, 60000);
-    if (!computeSpeedBtn.disabled) {
+    const hillsOk = !computeSpeedBtn.disabled;
+    if (hillsOk) {
       computeSpeedBtn.click();   // chained: two presses the user shouldn't need to know about
+    }
+    if (mapOk && hillsOk) {
       $("wzStep1Status").textContent =
         "Map and hills loaded — your running speed now follows the slope. " +
         "Drag the map to recentre, or go on to mark the terrain.";
-    } else {
+    } else if (mapOk) {
       $("wzStep1Status").textContent =
         "Map loaded, but the elevation fetch failed: " + elevationStatus.textContent;
+    } else if (hillsOk) {
+      $("wzStep1Status").textContent =
+        "Hills loaded, but the map did not: " + mapMsg +
+        " You can still mark the terrain by hand, or skip to flat ground.";
+    } else {
+      $("wzStep1Status").textContent =
+        "Neither the map nor the hills could be loaded. " + mapMsg;
     }
   }
   btn.disabled = false;

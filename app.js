@@ -1012,20 +1012,36 @@ async function fetchTileComposite(urlTemplate, lat, lon, areaMeters, maxZoom, on
  * browser sends automatically. A whole map fetch is 25-42 tiles. */
 const MAP_TILE_TEMPLATE = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
 
+/* Alternates, tried in order when the one before it cannot be reached. All are
+   keyless and all render OSM data, so which one answers changes only the look --
+   nothing reads these pixels now that terrain comes from OSM tags. Having more
+   than one matters because a single blocked host is otherwise the difference
+   between a working map and a blank stage: a content blocker, a filtering
+   network or Private Relay can refuse one domain while leaving another alone. */
+const MAP_TILE_FALLBACKS = [
+  MAP_TILE_TEMPLATE,
+  "https://tile.openstreetmap.de/{z}/{x}/{y}.png",
+  "https://a.tile-cyclosm.openstreetmap.fr/cyclosm/{z}/{x}/{y}.png",
+];
+
 function mapTileTemplate() {
   return MAP_TILE_TEMPLATE;
 }
 
 async function fetchMapOverlay(lat, lon, areaMeters, onProgress) {
-  const { canvas: composite, zoom } = await fetchTileComposite(
-    mapTileTemplate(),
-    lat,
-    lon,
-    areaMeters,
-    19,
-    onProgress
-  );
-  return { canvas: composite, zoom };
+  let lastError = null;
+  for (const template of MAP_TILE_FALLBACKS) {
+    try {
+      const { canvas: composite, zoom } = await fetchTileComposite(
+        template, lat, lon, areaMeters, 19,
+        (done, total) => onProgress && onProgress(done, total, new URL(template).host)
+      );
+      return { canvas: composite, zoom };
+    } catch (e) {
+      lastError = e;   // try the next provider rather than giving up on one host
+    }
+  }
+  throw lastError || new Error("no tile provider could be reached");
 }
 
 function parseLatLon(str) {
@@ -1540,8 +1556,9 @@ fetchMapBtn.addEventListener("click", async () => {
   try {
     const { canvas: composite, zoom } = await fetchMapOverlay(
       parsed.lat, parsed.lon, areaMeters,
-      (done, total) => {
-        geocodeStatus.textContent = `Fetching map tiles… ${done} of ${total}`;
+      (done, total, host) => {
+        geocodeStatus.textContent =
+          `Fetching map tiles… ${done} of ${total}` + (host ? ` from ${host}` : "");
       }
     );
     overlayImg.onload = () => {
