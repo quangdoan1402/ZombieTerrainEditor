@@ -27,17 +27,22 @@ const MAX_AREA_M = 20000;
 // value, so they just hit that ceiling slightly sooner).
 const TARGET_SOURCE_PX = 1024;
 const MAX_MAP_TILES = 64; // raised alongside TARGET_SOURCE_PX so larger areas at the new higher zoom don't hit the tile cap
-const TILE_FETCH_CONCURRENCY = 4;
+/* Kept low on purpose. OSM's tile usage policy asks for no heavy parallel
+   fetching, and exceeding it is answered by dropped connections -- which is what
+   put black holes in the composite. */
+const TILE_FETCH_CONCURRENCY = 2;
 /* A stalled tile request fires neither onload nor onerror, so without a timeout
    one blocked connection leaves the whole composite promise pending forever and
    the UI sits on "Loading the map..." with nothing to report. Safari is where
    this shows up: a content blocker, iCloud Private Relay, or a captive network
    can hold a cross-origin image open indefinitely rather than refusing it. */
 const TILE_LOAD_TIMEOUT_MS = 15000;
-/* Stop after this many consecutive tile failures. One or two can be transient;
-   a run of them means the host is unreachable from here, and grinding through
-   the rest only delays a message the user needs now. */
-const TILE_GIVE_UP_AFTER = 4;
+/* Retries per tile before the provider is considered failed. OpenStreetMap's
+   tile policy discourages heavy parallel fetching and its servers shed load by
+   dropping requests, so a scattered failure among 36 tiles is usually transient
+   and worth asking again for. */
+const TILE_RETRIES = 2;
+const TILE_RETRY_DELAY_MS = 400;
 const MIN_GRAYSCALE_PX = 64;
 const MAX_GRAYSCALE_PX = 4096;
 const DEFAULT_GRAYSCALE_PX = 1600;
@@ -958,41 +963,54 @@ async function fetchTileComposite(urlTemplate, lat, lon, areaMeters, maxZoom, on
   // scaling needed.
   compCtx.imageSmoothingEnabled = false;
 
-  /* Report progress, and give up early when the host is clearly not answering.
-     A stalled tile takes TILE_LOAD_TIMEOUT_MS to fail, so 36 of them at four at a
-     time is over two minutes of the UI saying "Loading the map..." with nothing
-     to show for it -- and wzLoadPlace stops waiting after 60s, leaving that
-     message frozen on screen. Failing after a few consecutive timeouts turns a
-     silent hang into a message naming the host that would not load. */
+  /* Every tile must arrive, or the composite is a lie: a missing tile leaves a
+     black rectangle that looks like unmapped ground, and auto-fill would happily
+     classify it. An earlier version tolerated scattered failures and only gave up
+     after several in a row, which produced exactly that -- a map with black holes
+     and no error to explain them.
+     
+     So: retry individual tiles, since the usual cause is transient rate limiting
+     rather than a dead host, and treat any tile still missing at the end as a
+     failure of this provider so the caller can try the next one. */
+  const host = (() => {
+    try { return new URL(urlTemplate).host; } catch (e) { return "the tile server"; }
+  })();
   let done = 0;
-  let consecutiveFailures = 0;
   let firstFailure = null;
+  const missing = [];
   const total = plan.tileCoords.length;
 
   await runWithConcurrency(
     plan.tileCoords,
     async ({ tx, ty }) => {
-      if (consecutiveFailures >= TILE_GIVE_UP_AFTER) return;   // already doomed
-      try {
-        const img = await fetchTileImage(urlTemplate, plan.zoom, tx, ty);
-        compCtx.drawImage(img, Math.round(tx * 256 - plan.left), Math.round(ty * 256 - plan.top));
-        consecutiveFailures = 0;
-      } catch (e) {
-        consecutiveFailures++;
-        if (!firstFailure) firstFailure = e;
+      for (let attempt = 0; attempt <= TILE_RETRIES; attempt++) {
+        try {
+          const img = await fetchTileImage(urlTemplate, plan.zoom, tx, ty);
+          compCtx.drawImage(img, Math.round(tx * 256 - plan.left), Math.round(ty * 256 - plan.top));
+          done++;
+          if (onProgress) onProgress(done, total, host);
+          return;
+        } catch (e) {
+          if (!firstFailure) firstFailure = e;
+          if (attempt < TILE_RETRIES) {
+            // Back off before retrying; a rate limiter wants time, not another
+            // immediate request.
+            await new Promise((r) => setTimeout(r, TILE_RETRY_DELAY_MS * (attempt + 1)));
+          }
+        }
       }
+      missing.push({ tx, ty });
       done++;
-      if (onProgress) onProgress(done, total);
+      if (onProgress) onProgress(done, total, host);
     },
     TILE_FETCH_CONCURRENCY
   );
 
-  if (consecutiveFailures >= TILE_GIVE_UP_AFTER) {
-    const host = (() => { try { return new URL(urlTemplate).host; } catch (e) { return "the tile server"; } })();
+  if (missing.length) {
     throw new Error(
-      `Could not load map tiles from ${host} — ${consecutiveFailures} in a row failed. ` +
-      `The connection may be blocked or filtered on this network. ` +
-      `(${firstFailure ? firstFailure.message : "no detail"})`
+      `Could not load ${missing.length} of ${total} map tiles from ${host}` +
+      ` — the host may be rate limiting or blocked here.` +
+      ` (${firstFailure ? firstFailure.message : "no detail"})`
     );
   }
 
