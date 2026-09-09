@@ -36,13 +36,17 @@ const TILE_FETCH_CONCURRENCY = 2;
    the UI sits on "Loading the map..." with nothing to report. Safari is where
    this shows up: a content blocker, iCloud Private Relay, or a captive network
    can hold a cross-origin image open indefinitely rather than refusing it. */
-const TILE_LOAD_TIMEOUT_MS = 15000;
+const TILE_LOAD_TIMEOUT_MS = 8000;
 /* Retries per tile before the provider is considered failed. OpenStreetMap's
    tile policy discourages heavy parallel fetching and its servers shed load by
    dropping requests, so a scattered failure among 36 tiles is usually transient
    and worth asking again for. */
 const TILE_RETRIES = 2;
 const TILE_RETRY_DELAY_MS = 400;
+/* Unrecoverable tiles tolerated before abandoning a provider entirely. Two is
+   enough evidence: tiles are independent requests to one host, so if two cannot
+   be had after retries, the remainder will not fare better. */
+const TILE_ABORT_AFTER = 2;
 const MIN_GRAYSCALE_PX = 64;
 const MAX_GRAYSCALE_PX = 4096;
 const DEFAULT_GRAYSCALE_PX = 1600;
@@ -977,12 +981,14 @@ async function fetchTileComposite(urlTemplate, lat, lon, areaMeters, maxZoom, on
   })();
   let done = 0;
   let firstFailure = null;
+  let aborted = false;
   const missing = [];
   const total = plan.tileCoords.length;
 
   await runWithConcurrency(
     plan.tileCoords,
     async ({ tx, ty }) => {
+      if (aborted) return;                       // this provider is already lost
       for (let attempt = 0; attempt <= TILE_RETRIES; attempt++) {
         try {
           const img = await fetchTileImage(urlTemplate, plan.zoom, tx, ty);
@@ -992,6 +998,7 @@ async function fetchTileComposite(urlTemplate, lat, lon, areaMeters, maxZoom, on
           return;
         } catch (e) {
           if (!firstFailure) firstFailure = e;
+          if (aborted) return;
           if (attempt < TILE_RETRIES) {
             // Back off before retrying; a rate limiter wants time, not another
             // immediate request.
@@ -1000,6 +1007,13 @@ async function fetchTileComposite(urlTemplate, lat, lon, areaMeters, maxZoom, on
         }
       }
       missing.push({ tx, ty });
+      /* Stop the moment a couple of tiles are unrecoverable. A host that stalls
+         rather than refusing costs a full timeout per attempt, so without this
+         a blocked provider works through every tile three times over before
+         admitting defeat -- minutes of "Fetching map tiles..." to reach a
+         conclusion the first two tiles already established, and then the same
+         again for each provider in the fallback chain. */
+      if (missing.length >= TILE_ABORT_AFTER) aborted = true;
       done++;
       if (onProgress) onProgress(done, total, host);
     },
@@ -1008,8 +1022,10 @@ async function fetchTileComposite(urlTemplate, lat, lon, areaMeters, maxZoom, on
 
   if (missing.length) {
     throw new Error(
-      `Could not load ${missing.length} of ${total} map tiles from ${host}` +
-      ` — the host may be rate limiting or blocked here.` +
+      `Could not load map tiles from ${host}` +
+      (aborted ? ` — gave up after ${missing.length} failed`
+               : ` — ${missing.length} of ${total} failed`) +
+      `. The host may be rate limiting or blocked here.` +
       ` (${firstFailure ? firstFailure.message : "no detail"})`
     );
   }
