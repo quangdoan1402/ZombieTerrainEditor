@@ -1055,7 +1055,10 @@ const MAP_TILE_TEMPLATE = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
 const MAP_TILE_FALLBACKS = [
   MAP_TILE_TEMPLATE,
   "https://tile.openstreetmap.de/{z}/{x}/{y}.png",
-  "https://a.tile-cyclosm.openstreetmap.fr/cyclosm/{z}/{x}/{y}.png",
+  // Humanitarian style, served by OSM France. CyclOSM was here and 404s on every
+  // path now, which made the last fallback useless -- verify a provider actually
+  // answers before trusting it as a backstop.
+  "https://a.tile.openstreetmap.fr/hot/{z}/{x}/{y}.png",
 ];
 
 function mapTileTemplate() {
