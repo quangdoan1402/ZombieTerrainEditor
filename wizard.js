@@ -452,16 +452,44 @@ $("wzSkipLocationBtn").addEventListener("click", () => {
 
 /* ---------- Step 2: terrain ---------- */
 
-$("wzAutoFillBtn").addEventListener("click", () => {
+$("wzAutoFillBtn").addEventListener("click", async () => {
   if (autoFillBtn.disabled) {
     $("wzStep2Status").textContent =
       "There's no map to read yet — go back to step 1 and load a place, or just paint the terrain by hand.";
     return;
   }
-  autoFillBtn.click();
+  const btn = $("wzAutoFillBtn");
+  btn.disabled = true;
+  $("wzStep2Status").textContent = "Reading the map…";
+  let res;
+  try {
+    res = await runAutoFill();
+  } finally {
+    btn.disabled = false;
+  }
   wzRenderTerrainList();
-  $("wzStep2Status").textContent =
-    "Filled in from the map. Paint over anything it got wrong.";
+  if (!res.ok) {
+    $("wzStep2Status").textContent = res.reason;
+    return;
+  }
+
+  /* How much of the grid a real feature accounted for is the difference
+     between "the fill is broken" and "OpenStreetMap does not describe the
+     ground here". Around Gambier it maps paths and buildings in detail but
+     barely any land cover, so most cells fall to the base terrain and the
+     result reads as an empty street map. Saying so beats leaving the user to
+     guess -- the number was only ever shown on the Developer tab, which is
+     exactly where a guided user never looks. */
+  let msg = "Filled in from the map. Paint over anything it got wrong.";
+  if (res.fromMap && res.coverage !== null) {
+    const pct = Math.round(100 * res.coverage);
+    msg += ` OpenStreetMap described ${pct}% of the ground here`;
+    msg += pct < 50
+      ? `; the rest defaulted to ${terrainTypes[0].name}, so paint in the`
+        + " fields and woods it left out."
+      : ".";
+  }
+  $("wzStep2Status").textContent = msg;
 });
 
 $("wzBrushRange").addEventListener("input", () => {

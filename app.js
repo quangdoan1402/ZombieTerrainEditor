@@ -1807,14 +1807,17 @@ function classifyOverlayToGrid(img, destN) {
   return result;
 }
 
-/* Two sources, picked by where the overlay came from.
+/* Runs the fill and reports what actually happened.
  *
- * A fetched map has a known place and extent, so its terrain is read from
- * OpenStreetMap's tags -- exact land cover instead of a guess from pixel colour.
- * An uploaded image has no tags at all, so colour is the only signal there and
- * the pixel classifier still handles it. */
-autoFillBtn.addEventListener("click", async () => {
-  if (!overlayImg.src || overlayImg.style.display === "none") return;
+ * This used to be the click handler itself, which left the wizard's button no
+ * way to know the outcome: it called click() on an async handler and then
+ * announced "Filled in from the map" immediately, while Overpass was still
+ * being awaited. A failure showed up as a success message over an unchanged
+ * grid. Returning a result instead lets every caller tell the truth. */
+async function runAutoFill() {
+  if (!overlayImg.src || overlayImg.style.display === "none") {
+    return { ok: false, reason: "There is no map loaded to read terrain from." };
+  }
   const fromMap = overlaySourceInfo && overlaySourceInfo.type === "map"
     && typeof osmBuildQuery === "function";
   if (gridHasNonDefaultPaint()) {
@@ -1823,15 +1826,15 @@ autoFillBtn.addEventListener("click", async () => {
         ? "Auto-fill overwrites the entire grid with land cover from OpenStreetMap. Continue?"
         : "Auto-fill overwrites the entire grid based on the overlay image's colors. Continue?"
     );
-    if (!ok) return;
+    if (!ok) return { ok: false, reason: "Left the grid as it was." };
   }
 
-  let classified, note = "";
+  let classified, note = "", coverage = null, featureCount = null;
   if (fromMap) {
     const { lat, lon, areaMeters } = overlaySourceInfo;
     autoFillBtn.disabled = true;
     const previous = autoFillSourceStatus.textContent;
-    autoFillSourceStatus.textContent = "Reading land cover from OpenStreetMap…";
+    autoFillSourceStatus.textContent = "Reading land cover from OpenStreetMap\u2026";
     try {
       // Same plan the tiles were fetched with, so the two describe the same
       // ground and the result lines up with what is on screen.
@@ -1840,24 +1843,24 @@ autoFillBtn.addEventListener("click", async () => {
       const raster = osmRasterize(data.json, plan, lat);
       const res = osmToGrid(raster, N);
       classified = res.grid;
+      coverage = res.coverage;
+      featureCount = raster.featureCount;
       note = ` ${(100 * res.coverage).toFixed(0)}% of cells came from a mapped feature`
            + ` (${raster.featureCount} features${data.cached ? ", bundled extract" : ""}).`;
       if (res.coverage < 0.15) {
-        note += " That is low — OpenStreetMap may not cover this area in detail.";
+        note += " That is low \u2014 OpenStreetMap may not cover this area in detail.";
       }
     } catch (e) {
       autoFillSourceStatus.textContent = previous;
       autoFillBtn.disabled = false;
-      alert("Could not read map data: " + e.message);
-      return;
+      return { ok: false, reason: "Could not read map data: " + e.message };
     }
     autoFillBtn.disabled = false;
   } else {
     try {
       classified = classifyOverlayToGrid(overlayImg, N);
     } catch (e) {
-      alert("Could not read the overlay image's pixel data: " + e.message);
-      return;
+      return { ok: false, reason: "Could not read the overlay image's pixel data: " + e.message };
     }
   }
 
@@ -1869,6 +1872,18 @@ autoFillBtn.addEventListener("click", async () => {
   renderAutoFillSourceStatus();
   if (note) autoFillSourceStatus.textContent += note;
   scheduleSave();
+  return { ok: true, fromMap, coverage, featureCount, note };
+}
+
+/* Two sources, picked by where the overlay came from.
+ *
+ * A fetched map has a known place and extent, so its terrain is read from
+ * OpenStreetMap's tags -- exact land cover instead of a guess from pixel colour.
+ * An uploaded image has no tags at all, so colour is the only signal there and
+ * the pixel classifier still handles it. */
+autoFillBtn.addEventListener("click", async () => {
+  const res = await runAutoFill();
+  if (!res.ok) autoFillSourceStatus.textContent = res.reason;
 });
 
 paintOpacityRange.addEventListener("input", () => {
