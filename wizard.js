@@ -485,8 +485,8 @@ $("wzAutoFillBtn").addEventListener("click", async () => {
     const pct = Math.round(100 * res.coverage);
     msg += ` OpenStreetMap described ${pct}% of the ground here`;
     msg += pct < 50
-      ? `; the rest defaulted to ${terrainTypes[0].name}, so paint in the`
-        + " fields and woods it left out."
+      ? `; the rest defaulted to ${OSM_BASE_TERRAIN}, so paint in the`
+        + " woods, water and open ground it left out."
       : ".";
   }
   $("wzStep2Status").textContent = msg;

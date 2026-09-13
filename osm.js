@@ -67,8 +67,19 @@ const OSM_ROAD_DEFAULT_WIDTH_M = 6;
 /* landuse=residential deliberately absent from the rules above: it covers whole
    neighbourhoods, gardens and streets included, while the buildings inside carry
    their own tags. Mapping it to Urban would flood entire districts with
-   maximum-exposure terrain. It falls through to the Open Ground base, and the
+   maximum-exposure terrain. It falls through to the base terrain, and the
    building polygons supply Urban. */
+
+/* What ground no feature describes becomes.
+
+   OpenStreetMap here maps paths and buildings thoroughly and land cover barely at
+   all, so this is not an edge case: around Gambier it is ~70% of the grid. Open
+   Ground would score all of that as the most exposed terrain in the model, while
+   the gaps between mapped features are overwhelmingly lawn and field. Grass Field
+   is the honest guess. Coverage is still reported, so a thinly mapped area is
+   visible rather than silently assumed to be grass. */
+const OSM_BASE_TERRAIN = "Grass Field";
+const OSM_UNMAPPED_KEY = 0x000000;
 
 function osmBuildQuery(bbox) {
   // south,west,north,east — Overpass's order.
@@ -156,17 +167,28 @@ function osmRasterize(data, plan, lat) {
     const t = terrainTypes.find((x) => x.name.trim().toLowerCase() === name.toLowerCase());
     return t ? t.id : terrainTypes[0].id;
   };
-  // Flat, unmistakable colours: this is an index image, not a picture.
+  /* An index image, not a picture -- but canvas anti-aliases path edges anyway,
+     and there is no switch to stop it. With neighbouring greys (#01..#06) a Road
+     edge blended over the base landed on #03 or #04, which are valid Grass and
+     Water keys: with every water feature deleted, 11,225 "water" pixels remained
+     and 8 phantom water cells won their vote.
+
+     Every channel here is 0 or 255, and no two colours agree on all three. A
+     partial blend of two of them puts at least one channel strictly between, so
+     it can never equal a key; it lands on an unknown colour and osmToGrid skips
+     it. */
   const palette = {
-    "Open Ground": "#010101", "Forest": "#020202", "Grass Field": "#030303",
-    "Water": "#040404", "Urban": "#050505", "Road": "#060606",
+    "Forest": "#ff0000", "Grass Field": "#00ff00",
+    "Water": "#0000ff", "Urban": "#ffff00", "Road": "#ff00ff",
   };
-  const colorToId = new Map();
+  const colorToId = new Map([[OSM_UNMAPPED_KEY, idOf(OSM_BASE_TERRAIN)]]);
   for (const [name, hex] of Object.entries(palette)) {
     colorToId.set(parseInt(hex.slice(1), 16), idOf(name));
   }
 
-  cx.fillStyle = palette["Open Ground"];
+  // The unmapped key keeps its own colour even though it shares a terrain with
+  // mapped grass, so coverage can still tell the two apart.
+  cx.fillStyle = "#000000";
   cx.fillRect(0, 0, size, size);
 
   const toPx = (pt) => {
@@ -238,7 +260,6 @@ function osmToGrid(raster, destN) {
   const src = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data;
   const srcW = canvas.width, srcH = canvas.height;
   const out = new Uint16Array(destN * destN);
-  const baseId = colorToId.get(0x010101);
   let explicit = 0;
 
   for (let row = 0; row < destN; row++) {
@@ -252,17 +273,19 @@ function osmToGrid(raster, destN) {
         let p = (y * srcW + x0) * 4;
         for (let x = x0; x < x1; x++) {
           const key = (src[p] << 16) | (src[p + 1] << 8) | src[p + 2];
-          counts.set(key, (counts.get(key) || 0) + 1);
+          // Blended edge pixels match no key; they carry no vote.
+          if (colorToId.has(key)) counts.set(key, (counts.get(key) || 0) + 1);
           p += 4;
         }
       }
-      let bestKey = 0x010101, best = -1;
+      let bestKey = OSM_UNMAPPED_KEY, best = -1;
       for (const [k, n] of counts) {
         if (n > best) { best = n; bestKey = k; }
       }
-      const id = colorToId.has(bestKey) ? colorToId.get(bestKey) : baseId;
+      const id = colorToId.get(bestKey);
       out[row * destN + col] = id;
-      if (id !== baseId) explicit++;
+      // Count by colour, not id: mapped grass and the unmapped base share an id.
+      if (bestKey !== OSM_UNMAPPED_KEY) explicit++;
     }
   }
   return { grid: out, coverage: explicit / (destN * destN) };
